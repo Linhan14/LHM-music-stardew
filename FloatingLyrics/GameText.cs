@@ -1,0 +1,127 @@
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Content;
+using Microsoft.Xna.Framework.Graphics;
+using StardewValley;
+
+namespace FloatingLyrics;
+
+internal sealed class GameText : IDisposable
+{
+    private readonly Dictionary<SpriteFont, HashSet<char>> glyphs = new();
+    private readonly Dictionary<string, SpriteFont?> fallbackFonts = new();
+    private readonly Dictionary<LabelKey, Texture2D> rasterized = new();
+
+    public void DrawLabel(SpriteBatch batch, string source, Rectangle bounds, Color color, float scale, bool centered)
+    {
+        if (source.Length == 0 || bounds.Width <= 0 || bounds.Height <= 0)
+            return;
+
+        if (FindFont(source) is { } font)
+        {
+            string label = Fit(font, source, bounds.Width / scale);
+            Vector2 size = font.MeasureString(label) * scale;
+            batch.DrawString(font, label, LabelPosition(bounds, size, centered), color, 0, Vector2.Zero, scale, SpriteEffects.None, 0);
+            return;
+        }
+
+        int sizePx = Math.Clamp((int)MathF.Round(Game1.smallFont.LineSpacing * scale * 0.8f), 11, 28);
+        var key = new LabelKey(source, bounds.Width, sizePx, LocalizedContentManager.CurrentLanguageCode);
+        if (!rasterized.TryGetValue(key, out Texture2D? labelTexture))
+        {
+            TextMask mask = TextRasterizer.Render(source, bounds.Width, sizePx);
+            labelTexture = mask.Upload(batch.GraphicsDevice);
+            rasterized.Add(key, labelTexture);
+        }
+        const int padding = TextMask.Padding;
+        var labelSize = new Vector2(labelTexture.Width - 2 * padding, labelTexture.Height - 2 * padding);
+        batch.Draw(labelTexture, LabelPosition(bounds, labelSize, centered) - new Vector2(padding), color);
+    }
+
+    public void TrimCache()
+    {
+        const int maxLabels = 96;
+        if (rasterized.Count <= maxLabels)
+            return;
+        foreach (LabelKey key in rasterized.Keys.Take(rasterized.Count - maxLabels).ToArray())
+        {
+            rasterized[key].Dispose();
+            rasterized.Remove(key);
+        }
+    }
+
+    public void ClearCache()
+    {
+        foreach (Texture2D texture in rasterized.Values)
+            texture.Dispose();
+        rasterized.Clear();
+    }
+
+    public void Dispose() => ClearCache();
+
+    private SpriteFont? FindFont(string source)
+    {
+        SpriteFont font = Game1.smallFont;
+        if (source.All(GetGlyphs(font).Contains))
+            return font;
+        if (GetFallbackAsset(source) is not { } asset)
+            return null;
+
+        if (!fallbackFonts.TryGetValue(asset, out SpriteFont? fallback))
+        {
+            try { fallback = Game1.content.Load<SpriteFont>(asset); }
+            catch (ContentLoadException) { fallback = null; }
+            fallbackFonts.Add(asset, fallback);
+        }
+        return fallback is not null && source.All(GetGlyphs(fallback).Contains) ? fallback : null;
+    }
+
+    private static Vector2 LabelPosition(Rectangle bounds, Vector2 size, bool centered) =>
+        new((int)(centered ? bounds.X + (bounds.Width - size.X) / 2 : bounds.X),
+            (int)(bounds.Y + (bounds.Height - size.Y) / 2));
+
+    private static string Fit(SpriteFont font, string text, float maxWidth)
+    {
+        if (font.MeasureString(text).X <= maxWidth)
+            return text;
+
+        const string ellipsis = "...";
+        float available = maxWidth - font.MeasureString(ellipsis).X;
+        return available <= 0 ? string.Empty : text[..FittingLength(font, text, available)].TrimEnd() + ellipsis;
+    }
+
+    private HashSet<char> GetGlyphs(SpriteFont font)
+    {
+        if (!glyphs.TryGetValue(font, out HashSet<char>? characters))
+            glyphs.Add(font, characters = new HashSet<char>(font.Characters));
+        return characters;
+    }
+
+    private static int FittingLength(SpriteFont font, string text, float maxWidth)
+    {
+        int low = 0;
+        int high = text.Length;
+        while (low < high)
+        {
+            int middle = low + (high - low + 1) / 2;
+            if (font.MeasureString(text[..middle]).X <= maxWidth)
+                low = middle;
+            else
+                high = middle - 1;
+        }
+
+        return low;
+    }
+
+    private static string? GetFallbackAsset(string text)
+    {
+        if (text.Any(character => character is >= '\uac00' and <= '\ud7af'))
+            return "Fonts/SmallFont.ko-KR";
+        if (text.Any(character => character is >= '\u3040' and <= '\u30ff'))
+            return "Fonts/SmallFont.ja-JP";
+        if (text.Any(character => character is >= '\u3000' and <= '\u303f' or >= '\u3400' and <= '\u9fff'))
+            return "Fonts/SmallFont.zh-CN";
+        return null;
+    }
+
+    private readonly record struct LabelKey(string Source, int Width, int PixelSize, LocalizedContentManager.LanguageCode Language);
+}

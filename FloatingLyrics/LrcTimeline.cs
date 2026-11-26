@@ -1,0 +1,130 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace FloatingLyrics;
+
+internal readonly record struct LyricCue(long StartMs, string Text, bool OnLeft, string? FontFamily = null);
+
+internal sealed class LrcTimeline
+{
+    private static readonly Regex Timestamp = new(
+        @"\G\[(?<minutes>[0-9]{1,8}):(?<seconds>[0-5][0-9])(?:[.:](?<fraction>[0-9]{1,3}))?\]",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex Offset = new(
+        @"^\[offset\s*:\s*([+-]?[0-9]{1,9})\s*\]$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    public static LrcTimeline Empty { get; } = new(Array.Empty<LyricCue>());
+
+    private readonly LyricCue[] lines;
+
+    private LrcTimeline(LyricCue[] lines) => this.lines = lines;
+
+    public static LrcTimeline Parse(string content)
+    {
+        var parsed = new List<Line>();
+        long offset = 0;
+        using var reader = new StringReader(content);
+        while (reader.ReadLine() is { } rawLine)
+        {
+            string line = rawLine.Trim();
+            Match tag = Offset.Match(line);
+            if (tag.Success)
+            {
+                offset = long.Parse(tag.Groups[1].Value, CultureInfo.InvariantCulture);
+                continue;
+            }
+
+            MatchCollection timestamps = Timestamp.Matches(line);
+            if (timestamps.Count == 0)
+                continue;
+
+            Match last = timestamps[^1];
+            string lyric = line[(last.Index + last.Length)..].Trim();
+            foreach (Match timestamp in timestamps)
+            {
+                long minutes = long.Parse(timestamp.Groups["minutes"].Value, CultureInfo.InvariantCulture);
+                int seconds = int.Parse(timestamp.Groups["seconds"].Value, CultureInfo.InvariantCulture);
+                string fraction = timestamp.Groups["fraction"].Value.PadRight(3, '0');
+                int milliseconds = int.Parse(fraction, CultureInfo.InvariantCulture);
+                parsed.Add(new Line(minutes * 60_000 + seconds * 1_000 + milliseconds, lyric));
+            }
+        }
+
+        // A positive offset advances the lyrics. The last entry wins at a duplicate time.
+        bool onLeft = true;
+        var cues = new List<LyricCue>();
+        foreach (var group in parsed.OrderBy(line => line.StartMs).GroupBy(line => line.StartMs))
+        {
+            Line line = group.Last();
+            cues.Add(new LyricCue(line.StartMs - offset, line.Text, onLeft));
+            if (line.Text.Length > 0)
+                onLeft = !onLeft;
+        }
+        return new LrcTimeline(cues.ToArray());
+    }
+
+    public LyricCue? At(long positionMs)
+    {
+        int low = 0;
+        int high = lines.Length;
+        while (low < high)
+        {
+            int middle = low + (high - low) / 2;
+            if (lines[middle].StartMs <= positionMs)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+
+        return low == 0 || lines[low - 1].Text.Length == 0 ? null : lines[low - 1];
+    }
+
+    public LrcTimeline WithSingleLines(int maxWidth, long durationMs, bool preferJapanese, CancellationToken cancellationToken)
+    {
+        if (lines.Length == 0)
+            return this;
+
+        const long maxTimePerPart = 2_000;
+        const long maxTimePerTextElement = 750;
+        using var layout = new TextRasterizer.LineLayout(TextRasterizer.LyricPixelSize);
+        var result = new List<LyricCue>(lines.Length);
+        bool onLeft = true;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LyricCue line = lines[i];
+            if (line.Text.Length == 0)
+            {
+                result.Add(line with { OnLeft = onLeft });
+                continue;
+            }
+
+            var (family, parts) = layout.Split(line.Text, maxWidth, preferJapanese);
+            long end = i + 1 < lines.Length ? lines[i + 1].StartMs : Math.Max(durationMs, line.StartMs + 1);
+            long interval = end - line.StartMs;
+            long equalTimeBudget = maxTimePerPart * parts.Count;
+
+            // Long intervals give each segment a share based on its text length.
+            int[]? weights = parts.Count > 1 && interval > equalTimeBudget
+                ? parts.Select(part => new StringInfo(part).LengthInTextElements).ToArray() : null;
+            int totalWeight = weights?.Sum() ?? parts.Count;
+            long displayTime = weights is null ? interval :
+                Math.Min(interval, Math.Max(equalTimeBudget, maxTimePerTextElement * totalWeight));
+            int precedingWeight = 0;
+            for (int part = 0; part < parts.Count; part++)
+            {
+                long start = line.StartMs + displayTime * precedingWeight / totalWeight;
+                result.Add(new LyricCue(start, parts[part], onLeft, family));
+                onLeft = !onLeft;
+                precedingWeight += weights?[part] ?? 1;
+            }
+
+            if (displayTime < interval)
+                result.Add(new LyricCue(line.StartMs + displayTime, string.Empty, onLeft));
+        }
+        return new LrcTimeline(result.ToArray());
+    }
+
+    private readonly record struct Line(long StartMs, string Text);
+}

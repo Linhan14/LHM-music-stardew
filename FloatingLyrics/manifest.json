@@ -1,0 +1,11 @@
+{
+  "Name": "LHM music",
+  "Author": "LHM",
+  "Version": "%ProjectVersion%",
+  "Description": "Play NetEase Music and account playlists with synchronized lyrics that appear around your farmer.",
+  "UniqueID": "LHM.FloatingLyrics",
+  "EntryDll": "FloatingLyrics.dll",
+  "MinimumApiVersion": "4.0.0",
+  "MinimumGameVersion": "1.6.0",
+  "UpdateKeys": []
+}

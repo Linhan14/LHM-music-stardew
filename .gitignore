@@ -1,0 +1,13 @@
+# Build outputs and local IDE files
+bin/
+obj/
+/dist/
+/.vs/
+*.user
+*.log
+
+# Local settings and development notes
+config.json
+.env
+.env.*
+/星露谷歌词模组实现方案.md
