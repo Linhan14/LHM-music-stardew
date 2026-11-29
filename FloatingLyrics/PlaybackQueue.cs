@@ -4,15 +4,15 @@ internal enum PlaybackMode { ListLoop, Shuffle, RepeatOne }
 
 internal sealed class PlaybackQueue
 {
-    private NeteaseSong[] tracks = Array.Empty<NeteaseSong>();
+    private MusicSong[] tracks = Array.Empty<MusicSong>();
     private int[] shuffled = Array.Empty<int>();
 
     public PlaybackMode Mode { get; private set; } = PlaybackMode.ListLoop;
     public int Count => tracks.Length;
     public int Index { get; private set; } = -1;
-    public NeteaseSong this[int index] => tracks[Mode == PlaybackMode.Shuffle ? shuffled[index] : index];
+    public MusicSong this[int index] => tracks[Mode == PlaybackMode.Shuffle ? shuffled[index] : index];
 
-    public void Load(NeteaseSong[] songs, int startIndex)
+    public void Load(MusicSong[] songs, int startIndex)
     {
         tracks = songs;
         if (Mode == PlaybackMode.Shuffle)
@@ -37,17 +37,17 @@ internal sealed class PlaybackQueue
             Index = trackIndex;
     }
 
-    public NeteaseSong Select(int index)
+    public MusicSong Select(int index)
     {
         Index = index;
         return this[index];
     }
 
-    public NeteaseSong Step(int direction) => Select((Index + Count + direction) % Count);
+    public MusicSong Step(int direction) => Select((Index + Count + direction) % Count);
 
     public void Clear()
     {
-        tracks = Array.Empty<NeteaseSong>();
+        tracks = Array.Empty<MusicSong>();
         shuffled = Array.Empty<int>();
         Index = -1;
     }

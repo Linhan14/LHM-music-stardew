@@ -1,5 +1,7 @@
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
+using StardewModdingAPI;
 using StardewValley;
 
 namespace FloatingLyrics;
@@ -10,14 +12,32 @@ internal sealed class LyricRenderer : IDisposable
     private const int SideGap = 90;
     private const int HeightAboveFarmer = 92;
     private const int MaxWidth = 350;
-    private const int MaxPetals = 16;
-    private const int PetalSheetX = 352;
-    private const int PetalSheetY = 1184;
-    private const int PetalFrameSize = 16;
-    private const int PetalLastFrame = 10;
+    private const int MaxParticles = 16;
+    private const int WeatherSheetX = 352;
+    private const int SpringSheetY = 1184;
+    private const int SummerSheetY = 1200;
+    private const int FallSheetY = 1216;
+    private const int FrameSize = 16;
+    private const int WeatherLastFrame = 10;
+    private const float WeatherFrameMs = 99;
+    private const float WeatherFrameVariationMs = 72;
     private const float Tilt = MathHelper.Pi / 15;
+    private static readonly int[] ButterflyFrames = { 397, 398, 399, 398 };
+    private static readonly Color ButterflyGlow = new(193, 226, 255);
+    private static readonly Vector2 ParticleCenter = new(FrameSize / 2f);
+    private readonly IGameContentHelper gameContent;
+    private readonly Action<string> warn;
     private readonly Dictionary<LyricAppearance, Caption> captions = new();
     private readonly List<LyricAppearance> expired = new(4);
+    private bool winterSpritesLoaded;
+    private Texture2D? butterflySheet;
+    private Texture2D? butterflyLight;
+
+    public LyricRenderer(IGameContentHelper gameContent, Action<string> warn)
+    {
+        this.gameContent = gameContent;
+        this.warn = warn;
+    }
 
     public static int LineWidth(int viewportWidth)
     {
@@ -52,13 +72,12 @@ internal sealed class LyricRenderer : IDisposable
             TextMask mask = TextRasterizer.RenderLyric(cue);
             float scale = Math.Min(1, (LineWidth(viewport.Width) + 2 * TextMask.Padding) / (float)mask.Width);
             var (center, rotation) = PositionCaption(anchor, mask.Width * scale, mask.Height * scale, viewport.Width, viewport.Height, cue.OnLeft);
-            Petal[] petals = BuildPetals(mask, cue.StartMs);
             var motion = new CaptionMotion(viewportOrigin + center, feet, rotation);
-            active = new Caption(location, motion, scale, LyricInk.Create(batch.GraphicsDevice, mask), petals);
+            active = new Caption(location, motion, scale, new LyricVisual(batch.GraphicsDevice, mask, cue.StartMs));
             captions.Add(appearance, active);
         }
         if (ReferenceEquals(active.Location, location))
-            active.Ink.Draw(batch, active.Motion.Position - viewportOrigin, active.Motion.Rotation, transition.Opacity, glowLevel, active.Scale);
+            active.Visual.Draw(batch, active.Motion.Position - viewportOrigin, active.Motion.Rotation, transition.Opacity, glowLevel, active.Scale);
     }
 
     public void Update(Farmer farmer, LyricTransition transition, double elapsedMs)
@@ -69,7 +88,7 @@ internal sealed class LyricRenderer : IDisposable
                 active.Motion.Advance(farmer.StandingPixel.ToVector2(), (float)elapsedMs);
             else
             {
-                active.Ink.Dispose();
+                active.Visual.Dispose();
                 captions.Remove(appearance);
             }
         }
@@ -89,7 +108,7 @@ internal sealed class LyricRenderer : IDisposable
         }
         foreach (LyricAppearance appearance in expired)
         {
-            captions[appearance].Ink.Dispose();
+            captions[appearance].Visual.Dispose();
             captions.Remove(appearance);
         }
     }
@@ -97,7 +116,7 @@ internal sealed class LyricRenderer : IDisposable
     public void Clear()
     {
         foreach (Caption caption in captions.Values)
-            caption.Ink.Dispose();
+            caption.Visual.Dispose();
         captions.Clear();
     }
 
@@ -124,48 +143,121 @@ internal sealed class LyricRenderer : IDisposable
         return (new Vector2(MathF.Round(clampedX), MathF.Round(clampedY)), onLeft ? -Tilt : Tilt);
     }
 
-    private static void DrawDissolve(SpriteBatch batch, Caption caption, Vector2 position, LyricTransition.Dissolve tail, int glowLevel)
+    private void DrawDissolve(SpriteBatch batch, Caption caption, Vector2 position, LyricTransition.Dissolve tail, int glowLevel)
     {
-        float opacity = tail.Opacity * (1 - LyricTransition.Ease(tail.AgeMs / 570f));
-        float angleAtDissolve = caption.Motion.Rotation;
-        caption.Ink.Draw(batch, position, angleAtDissolve, opacity, glowLevel, caption.Scale);
+        caption.Visual.DrawDissolve(this, batch, position, caption.Motion.Rotation, caption.Scale,
+            caption.Motion.OnLeft ? -21 : 21, tail.ParticleSeason, tail.AgeMs, tail.Opacity, glowLevel, 1);
+    }
 
-        Matrix rotation = Matrix.CreateRotationZ(angleAtDissolve);
-        float outward = caption.Motion.OnLeft ? -21 : 21;
-        foreach (Petal petal in caption.Petals)
+    private void DrawParticles(SpriteBatch batch, Particle[] particles, Vector2 origin, Vector2 position,
+        float rotation, float textScale, float outward, Season season, float ageMs, float opacity, float effectScale)
+    {
+        Texture2D? butterflies = season == Season.Winter ? GetButterflySheet() : null;
+        int weatherRow = season switch
         {
-            float elapsed = tail.AgeMs - petal.DelayMs;
+            Season.Summer => SummerSheetY,
+            Season.Fall => FallSheetY,
+            _ => SpringSheetY
+        };
+        Texture2D cursors = Game1.mouseCursors;
+        if (butterflies is null && (cursors.Width < WeatherSheetX + (WeatherLastFrame + 1) * FrameSize ||
+            cursors.Height < weatherRow + FrameSize))
+            return;
+
+        Matrix transform = Matrix.CreateRotationZ(rotation);
+        foreach (Particle particle in particles)
+        {
+            float elapsed = ageMs - particle.DelayMs;
             if (elapsed <= 0)
                 continue;
             float fadeIn = LyricTransition.Ease(elapsed / 220);
-            float fadeOut = LyricTransition.Ease((LyricTransition.DissolveMs - tail.AgeMs) / 1_150);
-            float alpha = tail.Opacity * fadeIn * fadeOut;
+            float fadeOut = LyricTransition.Ease((LyricTransition.DissolveMs - ageMs) / 1_150);
+            float alpha = opacity * fadeIn * fadeOut;
             if (alpha <= 0.01f)
                 continue;
 
-            float t = elapsed / (LyricTransition.DissolveMs - petal.DelayMs);
-            float sway = MathF.Sin(petal.Phase + MathHelper.TwoPi * 1.4f * t) - MathF.Sin(petal.Phase);
-            Vector2 start = Vector2.Transform((petal.Origin - caption.Ink.Origin) * caption.Scale, rotation);
-            Vector2 drift = new((petal.Drift.X + outward) * t + sway * 9,
-                petal.Drift.Y * t * t - 12 * MathF.Sin(MathHelper.Pi * t));
-            int animationStep = (int)(elapsed / petal.FrameMs) + (int)(petal.Phase * 3);
-            Rectangle frame = PetalFrame(animationStep);
-            float angle = angleAtDissolve + sway * 0.23f + petal.Spin * t;
-            batch.Draw(Game1.mouseCursors, position + start + drift, frame, Color.White * alpha, angle,
-                new Vector2(PetalFrameSize / 2f), petal.Scale, SpriteEffects.None, 0);
+            float t = elapsed / (LyricTransition.DissolveMs - particle.DelayMs);
+            float sway = MathF.Sin(particle.Phase + MathHelper.TwoPi * 1.4f * t) - MathF.Sin(particle.Phase);
+            Vector2 start = Vector2.Transform((particle.Origin - origin) * textScale, transform);
+            float driftX = (particle.Drift.X + outward) * t + sway * 9;
+            if (butterflies is not null)
+            {
+                float lift = particle.Drift.Y * 0.36f * t;
+                Vector2 butterflyPosition = position + start + new Vector2(driftX, -lift + sway * 3) * effectScale;
+                DrawButterfly(batch, butterflies, butterflyPosition, particle, elapsed, alpha, effectScale);
+                continue;
+            }
+
+            Vector2 drift = new(driftX, particle.Drift.Y * t * t - 12 * MathF.Sin(MathHelper.Pi * t));
+            int animationStep = (int)(elapsed / particle.FrameMs) + (int)(particle.Phase * 3);
+            Rectangle frame = WeatherFrame(animationStep, weatherRow);
+            float angle = rotation + sway * 0.23f + particle.Spin * t;
+            batch.Draw(cursors, position + start + drift * effectScale, frame, Color.White * alpha, angle,
+                ParticleCenter, particle.Scale * effectScale, SpriteEffects.None, 0);
         }
     }
 
-    // Use the pink-petal frames drawn by Stardew's spring weather animation.
-    private static Rectangle PetalFrame(int animationStep)
+    // Match the three debris rows on Stardew Valley's cursor sheet.
+    private static Rectangle WeatherFrame(int animationStep, int row)
     {
-        int frame = animationStep % (2 * PetalLastFrame);
-        if (frame > PetalLastFrame)
-            frame = 2 * PetalLastFrame - frame;
-        return new Rectangle(PetalSheetX + frame * PetalFrameSize, PetalSheetY, PetalFrameSize, PetalFrameSize);
+        int frame = animationStep % (2 * WeatherLastFrame);
+        if (frame > WeatherLastFrame)
+            frame = 2 * WeatherLastFrame - frame;
+        return new Rectangle(WeatherSheetX + frame * FrameSize, row, FrameSize, FrameSize);
     }
 
-    private static Petal[] BuildPetals(TextMask mask, long timestamp)
+    private void DrawButterfly(SpriteBatch batch, Texture2D sheet, Vector2 position, Particle particle, float elapsed, float alpha,
+        float effectScale)
+    {
+        float scale = particle.Scale * effectScale;
+        if (butterflyLight is { } light)
+        {
+            float lightScale = scale * 32f / Math.Max(light.Width, light.Height);
+            batch.Draw(light, position, null, ButterflyGlow * (alpha * 0.34f), 0,
+                new Vector2(light.Width / 2f, light.Height / 2f), lightScale, SpriteEffects.None, 0);
+        }
+
+        float speed = (particle.FrameMs - WeatherFrameMs) / WeatherFrameVariationMs;
+        float flapMs = MathHelper.Lerp(45, 79, speed);
+        int step = (int)(elapsed / flapMs) + (int)(particle.Phase * 3);
+        Rectangle frame = AnimatedSprite.GetSourceRect(sheet.Width, FrameSize, FrameSize, ButterflyFrames[step % ButterflyFrames.Length]);
+        batch.Draw(sheet, position, frame, Color.White * alpha, 0, ParticleCenter, scale, SpriteEffects.None, 0);
+    }
+
+    private Texture2D? GetButterflySheet()
+    {
+        if (winterSpritesLoaded)
+            return butterflySheet;
+
+        winterSpritesLoaded = true;
+        // The game's winter critter starts at frame 397 and flaps through frames 398 and 399.
+        Texture2D? sheet = LoadGameTexture("TileSheets/critters");
+        if (sheet is null)
+            return null;
+        if (sheet.Width / FrameSize * (sheet.Height / FrameSize) <= ButterflyFrames[2])
+        {
+            warn("The game's critter sheet is missing the winter butterfly frames. Using spring petals.");
+            return null;
+        }
+        butterflySheet = sheet;
+        butterflyLight = LoadGameTexture("LooseSprites/Lighting/pinpointLight");
+        return butterflySheet;
+    }
+
+    private Texture2D? LoadGameTexture(string asset)
+    {
+        try
+        {
+            return gameContent.Load<Texture2D>(asset);
+        }
+        catch (ContentLoadException)
+        {
+            warn($"Could not load lyric particle texture {asset}.");
+            return null;
+        }
+    }
+
+    private static Particle[] BuildParticles(TextMask mask, long timestamp)
     {
         const int step = 4;
         var pixels = new List<Vector2>();
@@ -193,23 +285,49 @@ internal sealed class LyricRenderer : IDisposable
         }
 
         var random = new Random(unchecked((int)timestamp));
-        int count = Math.Min(pixels.Count, Math.Clamp((mask.Width - 2 * TextMask.Padding) / 20, 5, MaxPetals));
-        var petals = new Petal[count];
-        for (int i = 0; i < petals.Length; i++)
+        int count = Math.Min(pixels.Count, Math.Clamp((mask.Width - 2 * TextMask.Padding) / 20, 5, MaxParticles));
+        var particles = new Particle[count];
+        for (int i = 0; i < particles.Length; i++)
         {
             int beginning = i * pixels.Count / count;
             int end = (i + 1) * pixels.Count / count;
             Vector2 point = pixels[random.Next(beginning, end)];
             float spread = (point.X / mask.Width - 0.5f) * 38;
             var drift = new Vector2(spread + random.NextSingle() * 36 - 18, 24 + random.NextSingle() * 39);
-            petals[i] = new Petal(point, drift, random.NextSingle() * 350, random.NextSingle() * MathHelper.TwoPi,
-                1.28f + random.NextSingle() * 0.82f, random.NextSingle() * 1.8f - 0.9f, 99 + random.NextSingle() * 72);
+            particles[i] = new Particle(point, drift, random.NextSingle() * 350, random.NextSingle() * MathHelper.TwoPi,
+                1.28f + random.NextSingle() * 0.82f, random.NextSingle() * 1.8f - 0.9f,
+                WeatherFrameMs + random.NextSingle() * WeatherFrameVariationMs);
         }
-        return petals;
+        return particles;
     }
 
-    private sealed record Caption(GameLocation Location, CaptionMotion Motion, float Scale, LyricInk Ink, Petal[] Petals);
-    private readonly record struct Petal(Vector2 Origin, Vector2 Drift, float DelayMs, float Phase, float Scale, float Spin, float FrameMs);
+    internal sealed class LyricVisual : IDisposable
+    {
+        private readonly LyricInk ink;
+        private readonly Particle[] particles;
+
+        public LyricVisual(GraphicsDevice device, TextMask mask, long seed)
+        {
+            particles = BuildParticles(mask, seed);
+            ink = LyricInk.Create(device, mask);
+        }
+
+        public void Draw(SpriteBatch batch, Vector2 position, float angle, float opacity, int glow, float scale) =>
+            ink.Draw(batch, position, angle, opacity, glow, scale);
+
+        public void DrawDissolve(LyricRenderer renderer, SpriteBatch batch, Vector2 position, float angle, float scale,
+            float outward, Season season, float ageMs, float opacity, int glow, float effectScale)
+        {
+            Draw(batch, position, angle, opacity * (1 - LyricTransition.Ease(ageMs / 570f)), glow, scale);
+            renderer.DrawParticles(batch, particles, ink.Origin, position, angle,
+                scale, outward, season, ageMs, opacity, effectScale);
+        }
+
+        public void Dispose() => ink.Dispose();
+    }
+
+    private sealed record Caption(GameLocation Location, CaptionMotion Motion, float Scale, LyricVisual Visual);
+    private readonly record struct Particle(Vector2 Origin, Vector2 Drift, float DelayMs, float Phase, float Scale, float Spin, float FrameMs);
 
     private sealed class CaptionMotion
     {

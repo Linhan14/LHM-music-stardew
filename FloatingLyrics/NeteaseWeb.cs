@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using System.Text.Json;
 
@@ -37,7 +36,7 @@ internal sealed class NeteaseWeb : IDisposable
     {
         var address = new Uri(Origin, path);
         if (address.GetLeftPart(UriPartial.Authority) != Origin.GetLeftPart(UriPartial.Authority))
-            throw new NeteaseException("online.response");
+            throw new MusicServiceException("online.response");
 
         using var request = new HttpRequestMessage(method, address);
         request.Headers.Referrer = Origin;
@@ -56,9 +55,9 @@ internal sealed class NeteaseWeb : IDisposable
             using JsonDocument document = await ReadJsonAsync(response, token).ConfigureAwait(false);
             JsonElement body = document.RootElement.Clone();
             if (body.ValueKind != JsonValueKind.Object)
-                throw new NeteaseException("online.response");
+                throw new MusicServiceException("online.response");
 
-            long code = NeteaseJson.Number(body, "code");
+            long code = MusicJson.Number(body, "code");
             if (!response.IsSuccessStatusCode)
                 throw Error(code == 8821 ? code : (int)response.StatusCode);
 
@@ -70,15 +69,15 @@ internal sealed class NeteaseWeb : IDisposable
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            throw new NeteaseException("online.timeout");
+            throw new MusicServiceException("online.timeout");
         }
         catch (HttpRequestException)
         {
-            throw new NeteaseException("online.request-error");
+            throw new MusicServiceException("online.request-error");
         }
         catch (JsonException)
         {
-            throw new NeteaseException("online.response");
+            throw new MusicServiceException("online.response");
         }
     }
 
@@ -95,7 +94,7 @@ internal sealed class NeteaseWeb : IDisposable
         }
     }
 
-    public static NeteaseException Error(long code) => new(code switch
+    public static MusicServiceException Error(long code) => new(code switch
     {
         301 or 401 => "online.login",
         429 => "online.rate-limit",
@@ -121,47 +120,7 @@ internal sealed class NeteaseResponse
 
     public JsonElement RequireSuccess()
     {
-        long code = NeteaseJson.Number(Body, "code");
+        long code = MusicJson.Number(Body, "code");
         return code == 200 ? Body : throw NeteaseWeb.Error(code);
-    }
-}
-
-internal sealed class NeteaseException : Exception
-{
-    public NeteaseException(string messageKey, long? code = null) : base(messageKey)
-    {
-        MessageKey = messageKey;
-        Code = code;
-    }
-
-    public string MessageKey { get; }
-    public long? Code { get; }
-    public bool CanRetry => MessageKey == "online.timeout" || Code is 500 or 502 or 503 ||
-        (Code is null && MessageKey == "online.request-error");
-}
-
-internal static class NeteaseJson
-{
-    public static JsonElement Field(JsonElement item, string name) =>
-        item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out JsonElement value) ? value : default;
-
-    public static string Text(JsonElement item, string name)
-    {
-        JsonElement field = Field(item, name);
-        return field.ValueKind == JsonValueKind.String ? field.GetString() ?? string.Empty : string.Empty;
-    }
-
-    public static long Number(JsonElement item, string name)
-    {
-        JsonElement field = Field(item, name);
-        if (field.ValueKind == JsonValueKind.Number && field.TryGetInt64(out long number))
-            return number;
-        return long.TryParse(Text(item, name), NumberStyles.Integer, CultureInfo.InvariantCulture, out number) ? number : 0;
-    }
-
-    public static IEnumerable<JsonElement> Array(JsonElement item, string name)
-    {
-        JsonElement field = Field(item, name);
-        return field.ValueKind == JsonValueKind.Array ? field.EnumerateArray() : System.Array.Empty<JsonElement>();
     }
 }

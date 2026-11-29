@@ -1,3 +1,5 @@
+using StardewValley;
+
 namespace FloatingLyrics;
 
 internal readonly record struct LyricAppearance(LyricCue Cue, long Id);
@@ -8,8 +10,14 @@ internal sealed class LyricTransition
     public const float DissolveMs = 3_200;
     private const int MaxTails = 9;
     private readonly List<Dissolve> dissolving = new(MaxTails);
+    private readonly Func<Season> getParticleSeason;
     private float timeVisible = AppearMs;
     private long nextId;
+
+    public LyricTransition(Func<Season> getParticleSeason)
+    {
+        this.getParticleSeason = getParticleSeason;
+    }
 
     public LyricAppearance? Active { get; private set; }
     public IReadOnlyList<Dissolve> Dissolving => dissolving;
@@ -33,7 +41,7 @@ internal sealed class LyricTransition
         {
             if (dissolving.Count == MaxTails)
                 dissolving.RemoveAt(0);
-            dissolving.Add(new Dissolve(outgoing, Opacity));
+            dissolving.Add(new Dissolve(outgoing, Opacity, getParticleSeason()));
         }
 
         Active = Appear(cue);
@@ -66,12 +74,14 @@ internal sealed class LyricTransition
     {
         public LyricAppearance Appearance { get; }
         public float Opacity { get; }
+        public Season ParticleSeason { get; }
         public float AgeMs { get; set; }
 
-        public Dissolve(LyricAppearance appearance, float opacity)
+        public Dissolve(LyricAppearance appearance, float opacity, Season particleSeason)
         {
             Appearance = appearance;
             Opacity = opacity;
+            ParticleSeason = particleSeason;
         }
     }
 }

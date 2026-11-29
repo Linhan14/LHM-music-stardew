@@ -7,10 +7,11 @@ namespace FloatingLyrics;
 
 public sealed class ModEntry : Mod
 {
-    private NeteasePlayback? playback;
-    private NeteaseCatalog? catalog;
+    private MusicPlayback? playback;
     private NeteaseWeb? web;
-    private NeteaseAccount? account;
+    private QqMusicWeb? qqWeb;
+    private MusicService? netEase;
+    private MusicService? qqMusic;
     private LyricRenderer? renderer;
     private GameText? text;
     private ModConfig? config;
@@ -23,15 +24,21 @@ public sealed class ModEntry : Mod
             return;
         }
 
-        config = helper.ReadConfig<ModConfig>();
+        ModConfig settings = helper.ReadConfig<ModConfig>();
+        config = settings;
         text = new GameText();
         web = new NeteaseWeb();
-        string session = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LHM music", "NetEase", "session.dat");
-        account = new NeteaseAccount(web, session, Path.Combine(helper.DirectoryPath, "assets", "webview2"), LogWarning);
-        catalog = new NeteaseCatalog(web, account);
-        playback = new NeteasePlayback(catalog, config.AnimateLyrics, LogWarning);
-        renderer = new LyricRenderer();
+        qqWeb = new QqMusicWeb();
+        string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LHM music");
+        var netEaseAccount = new NeteaseAccount(web, Path.Combine(appData, "NetEase", "session.dat"),
+            Path.Combine(helper.DirectoryPath, "assets", "webview2"), LogWarning);
+        var qqAccount = new QqMusicAccount(qqWeb, Path.Combine(appData, "QQMusic", "session.dat"), LogWarning);
+        netEase = new MusicService(netEaseAccount, new NeteaseCatalog(web, netEaseAccount));
+        qqMusic = new MusicService(qqAccount, new QqMusicCatalog(qqWeb, qqAccount, LogWarning));
+        var lyrics = new LyricTransition(() => settings.ResolveParticleSeason(Game1.Date.Season));
+        IMusicCatalog initialCatalog = settings.Provider == MusicProvider.QqMusic ? qqMusic.Catalog : netEase.Catalog;
+        playback = new MusicPlayback(initialCatalog, settings.AnimateLyrics, lyrics, LogWarning);
+        renderer = new LyricRenderer(helper.GameContent, LogWarning);
 
         helper.Events.Input.ButtonPressed += OnButtonPressed;
         helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
@@ -45,6 +52,7 @@ public sealed class ModEntry : Mod
         {
             playback?.Dispose();
             web?.Dispose();
+            qqWeb?.Dispose();
             renderer?.Dispose();
             text?.Dispose();
         }
@@ -64,7 +72,8 @@ public sealed class ModEntry : Mod
         else if (Context.IsPlayerFree)
         {
             Helper.Input.Suppress(e.Button);
-            Game1.activeClickableMenu = new PlayerMenu(playback!, text!, Helper.Translation, catalog!, account!, config, SaveGlow, LogWarning);
+            Game1.activeClickableMenu = new PlayerMenu(playback!, renderer!, text!, Helper.Translation, netEase!, qqMusic!, config,
+                SaveProvider, SaveGlow, SaveParticleStyle, LogWarning);
         }
     }
 
@@ -101,13 +110,32 @@ public sealed class ModEntry : Mod
         if (config!.LyricGlow == level)
             return;
         config.LyricGlow = level;
+        WriteConfig("lyric glow");
+    }
+
+    private void SaveProvider(MusicProvider provider)
+    {
+        config!.Provider = provider;
+        WriteConfig("music platform");
+    }
+
+    private void SaveParticleStyle(LyricParticleStyle style)
+    {
+        if (config!.ParticleStyle == style)
+            return;
+        config.ParticleStyle = style;
+        WriteConfig("lyric particle effect");
+    }
+
+    private void WriteConfig(string setting)
+    {
         try
         {
-            Helper.WriteConfig(config);
+            Helper.WriteConfig(config!);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            LogWarning($"Could not save lyric glow ({error.GetType().Name}).");
+            LogWarning($"Could not save {setting} ({error.GetType().Name}).");
         }
     }
 

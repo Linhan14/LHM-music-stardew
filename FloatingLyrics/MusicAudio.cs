@@ -3,7 +3,7 @@ using NAudio.Wave;
 
 namespace FloatingLyrics;
 
-internal sealed class NeteaseAudioDownload : IDisposable
+internal sealed class MusicAudioDownload : IDisposable
 {
     private const int MaxAudioBytes = 48 * 1024 * 1024;
     private readonly HttpClient http = new(new SocketsHttpHandler
@@ -13,17 +13,17 @@ internal sealed class NeteaseAudioDownload : IDisposable
         PooledConnectionLifetime = TimeSpan.FromMinutes(5)
     }) { Timeout = Timeout.InfiniteTimeSpan };
 
-    public static Uri SecureAddress(string value)
+    public static Uri SecureAddress(string value, MusicProvider provider)
     {
         if (!Uri.TryCreate(value, UriKind.Absolute, out Uri? address) ||
             address.Scheme is not ("http" or "https") || !address.IsDefaultPort || address.UserInfo.Length > 0 ||
-            !address.IdnHost.EndsWith(".music.126.net", StringComparison.OrdinalIgnoreCase))
-            throw new NeteaseException("online.response");
+            !IsStreamHost(address.IdnHost, provider))
+            throw new MusicServiceException("online.response");
 
         return address.Scheme == "https" ? address : new UriBuilder(address) { Scheme = "https", Port = -1 }.Uri;
     }
 
-    public async Task<MemoryStream> DownloadAsync(Uri address, CancellationToken token)
+    public async Task<MemoryStream> DownloadAsync(Uri address, MusicProvider provider, CancellationToken token)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(50));
@@ -39,8 +39,8 @@ internal sealed class NeteaseAudioDownload : IDisposable
                     HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect) && response.Headers.Location is { } next)
                 {
                     if (redirects++ >= 3)
-                        throw new NeteaseException("online.response");
-                    address = SecureAddress(new Uri(address, next).AbsoluteUri);
+                        throw new MusicServiceException("online.response");
+                    address = SecureAddress(new Uri(address, next).AbsoluteUri, provider);
                     continue;
                 }
 
@@ -53,14 +53,20 @@ internal sealed class NeteaseAudioDownload : IDisposable
                         redirects = 0;
                         continue;
                     }
-                    throw new NeteaseException("online.media-download", (int)response.StatusCode);
+                    throw new MusicServiceException("online.media-download", (int)response.StatusCode);
                 }
                 if (!response.IsSuccessStatusCode)
-                    throw NeteaseWeb.Error((int)response.StatusCode);
+                    throw provider == MusicProvider.NetEase ? NeteaseWeb.Error((int)response.StatusCode) :
+                        new MusicServiceException(response.StatusCode switch
+                    {
+                        HttpStatusCode.TooManyRequests => "online.rate-limit",
+                        HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout => "online.timeout",
+                        _ => "online.media-download"
+                    }, (int)response.StatusCode);
 
                 long? length = response.Content.Headers.ContentLength;
                 if (length is <= 0 or > MaxAudioBytes)
-                    throw new NeteaseException("online.response");
+                    throw new MusicServiceException("online.response");
                 using Stream input = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
                 var audio = new MemoryStream(length is { } size ? (int)size : 0);
                 try
@@ -70,11 +76,11 @@ internal sealed class NeteaseAudioDownload : IDisposable
                     while ((read = await input.ReadAsync(buffer.AsMemory(), deadline.Token).ConfigureAwait(false)) > 0)
                     {
                         if (audio.Length + read > MaxAudioBytes)
-                            throw new NeteaseException("online.response");
+                            throw new MusicServiceException("online.response");
                         audio.Write(buffer, 0, read);
                     }
                     if (audio.Length == 0)
-                        throw new NeteaseException("online.response");
+                        throw new MusicServiceException("online.response");
                     audio.Position = 0;
                     return audio;
                 }
@@ -87,13 +93,20 @@ internal sealed class NeteaseAudioDownload : IDisposable
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            throw new NeteaseException("online.timeout");
+            throw new MusicServiceException("online.timeout");
         }
         catch (Exception error) when (error is HttpRequestException or IOException)
         {
-            throw new NeteaseException("online.request-error");
+            throw new MusicServiceException("online.request-error");
         }
     }
+
+    internal static bool IsStreamHost(string host, MusicProvider provider) => provider switch
+    {
+        MusicProvider.NetEase => host.EndsWith(".music.126.net", StringComparison.OrdinalIgnoreCase),
+        MusicProvider.QqMusic => host.EndsWith(".stream.qqmusic.qq.com", StringComparison.OrdinalIgnoreCase),
+        _ => false
+    };
 
     private static Uri? GetAlternateAddress(Uri address)
     {
@@ -113,7 +126,7 @@ internal sealed class NeteaseAudioDownload : IDisposable
     public void Dispose() => http.Dispose();
 }
 
-internal sealed class NeteaseAudioTrack : IDisposable
+internal sealed class MusicAudioTrack : IDisposable
 {
     private readonly MemoryStream audio;
     private readonly StreamMediaFoundationReader reader;
@@ -123,7 +136,7 @@ internal sealed class NeteaseAudioTrack : IDisposable
     private long startPosition;
     private long startDeviceBytes;
 
-    public NeteaseAudioTrack(MemoryStream audio, Action<string> warn)
+    public MusicAudioTrack(MemoryStream audio, Action<string> warn)
     {
         this.audio = audio;
         this.warn = warn;
@@ -134,7 +147,7 @@ internal sealed class NeteaseAudioTrack : IDisposable
             output.Init(reader);
             DurationMs = (long)reader.TotalTime.TotalMilliseconds;
             if (DurationMs <= 0)
-                throw new NeteaseException("online.audio");
+                throw new MusicServiceException("online.audio");
         }
         catch
         {

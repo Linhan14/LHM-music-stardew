@@ -6,12 +6,12 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu
 {
-    private readonly NeteaseAccount account;
     private bool accountOpen;
     private AccountRequest? accountRequest;
     private string? accountError;
     private string? sessionNotice;
-    private Rectangle accountToggle;
+    private Rectangle signInBrand;
+    private Rectangle signInSwitch;
     private Rectangle accountTitle;
     private Rectangle accountHint;
     private Rectangle accountQr;
@@ -20,6 +20,9 @@ internal sealed partial class PlayerMenu
     private Rectangle websiteAction;
     private Texture2D? qrTexture;
     private string? qrAddress;
+    private byte[]? qrImage;
+    private NeteaseAccount? ActiveNetEase => account as NeteaseAccount;
+    private bool PreferWebsite => ActiveNetEase?.PreferWebsite == true;
 
     private void ToggleAccountPanel()
     {
@@ -31,13 +34,21 @@ internal sealed partial class PlayerMenu
 
     private void OpenAccountPanel()
     {
+        if (config.Provider == MusicProvider.None)
+        {
+            OpenProviderPicker();
+            return;
+        }
+
         ReleaseSearchFocus();
         dragPosition = null;
-        glowOpen = false;
+        queueOpen = false;
+        EndParticlePreview();
         accountOpen = true;
         accountError = null;
-        if (account.Profile is null && (account.HasSession || !account.PreferWebsite))
+        if (account.Profile is null && (account.HasSession || !PreferWebsite))
             StartAccountRequest(account.HasSession ? AccountMethod.Restore : AccountMethod.Qr);
+        Layout();
     }
 
     private void CloseAccountPanel()
@@ -48,13 +59,22 @@ internal sealed partial class PlayerMenu
     }
 
     private bool WebsitePending => accountRequest?.Method == AccountMethod.Website;
-    private bool ShowWebsiteAction => account.Profile is null && !account.PreferWebsite && !WebsitePending &&
+    private bool ShowWebsiteAction => ActiveNetEase is not null && account.Profile is null && !PreferWebsite && !WebsitePending &&
         accountRequest?.Method != AccountMethod.Restore;
-    private bool CanUseAccountAction => WebsitePending || accountRequest is null || accountRequest.Prompt.QrAddress is not null;
+    private bool CanUseAccountAction => WebsitePending || accountRequest is null || accountRequest.Prompt.HasQr;
 
     private void ClickAccount(int x, int y)
     {
-        LayoutAccountActions();
+        if (!SignedIn)
+        {
+            LayoutSignInActions(accountRequest?.Prompt.HasQr == true);
+            if (signInSwitch.Contains(x, y))
+            {
+                OpenProviderPicker();
+                return;
+            }
+        }
+
         if (accountAction.Contains(x, y))
             UseAccountAction();
         else if (ShowWebsiteAction && websiteAction.Contains(x, y))
@@ -82,11 +102,12 @@ internal sealed partial class PlayerMenu
             }
             ClearAccountLibrary();
             accountError = null;
-            if (account.PreferWebsite)
+            Layout();
+            if (PreferWebsite)
                 return;
         }
 
-        if (account.PreferWebsite)
+        if (PreferWebsite)
             StartWebsiteRequest();
         else
             StartAccountRequest(account.HasSession ? AccountMethod.Restore : AccountMethod.Qr);
@@ -94,7 +115,9 @@ internal sealed partial class PlayerMenu
 
     private void StartWebsiteRequest()
     {
-        account.PreferWebsite = true;
+        if (ActiveNetEase is not { } netease)
+            return;
+        netease.PreferWebsite = true;
         StartAccountRequest(AccountMethod.Website);
     }
 
@@ -105,26 +128,26 @@ internal sealed partial class PlayerMenu
         accountError = null;
         var lookup = new AccountRequest(method);
         accountRequest = lookup;
-        lookup.Task = ReadAccountAsync(lookup, lookup.Cancellation.Token);
+        lookup.Task = ReadAccountAsync(lookup, account, lookup.Cancellation.Token);
     }
 
-    private async Task<AccountResult> ReadAccountAsync(AccountRequest lookup, CancellationToken token)
+    private async Task<AccountResult> ReadAccountAsync(AccountRequest lookup, IMusicAccount source, CancellationToken token)
     {
         try
         {
             if (lookup.Method == AccountMethod.Restore)
-                return new AccountResult(await account.CheckAsync(token).ConfigureAwait(false));
+                return new AccountResult(await source.CheckAsync(token).ConfigureAwait(false));
 
-            NeteaseLogin login = lookup.Method == AccountMethod.Website
-                ? await account.SignInOnWebsiteAsync(T("account.web-window-title"), token).ConfigureAwait(false)
-                : await account.SignInAsync(prompt => lookup.Prompt = prompt, token).ConfigureAwait(false);
+            MusicLogin login = lookup.Method == AccountMethod.Website && source is NeteaseAccount netease
+                ? await netease.SignInOnWebsiteAsync(T("account.web-window-title"), token).ConfigureAwait(false)
+                : await source.SignInAsync(prompt => lookup.Prompt = prompt, token).ConfigureAwait(false);
             return new AccountResult(login.Profile, login);
         }
-        catch (NeteaseException error) { return new AccountResult(null, Error: error.MessageKey); }
+        catch (MusicServiceException error) { return new AccountResult(null, Error: error.MessageKey); }
         catch (OperationCanceledException) { return new AccountResult(null); }
         catch (Exception error)
         {
-            warn($"Could not sign in to NetEase ({error.GetType().Name}, HRESULT 0x{error.HResult:X8}).");
+            warn($"Could not sign in to the music service ({error.GetType().Name}, HRESULT 0x{error.HResult:X8}).");
             return new AccountResult(null, Error: lookup.Method == AccountMethod.Website ? "account.web-failed" : "online.request-error");
         }
     }
@@ -137,8 +160,8 @@ internal sealed partial class PlayerMenu
         AccountResult result = lookup.Task!.Result;
         CancelAccountRequest();
         ReleaseQr();
-        if (result.Error == "account.security-check")
-            account.PreferWebsite = true;
+        if (result.Error == "account.security-check" && ActiveNetEase is { } netease)
+            netease.PreferWebsite = true;
         if (lookup.Method == AccountMethod.Restore && result.Error is "online.login" or "account.security-check")
         {
             RequireNewSignIn();
@@ -154,8 +177,8 @@ internal sealed partial class PlayerMenu
             sessionNotice = account.Accept(login) ? null : "account.save-failed";
         else
             account.SetProfile(profile);
-        CloseAccountPanel();
-        ShowAccountPlaylists();
+        SelectPage(PlayerPage.Home);
+        Layout();
     }
 
     private void RequireNewSignIn()
@@ -168,7 +191,7 @@ internal sealed partial class PlayerMenu
 
     private void ClearAccountLibrary()
     {
-        playback.Stop();
+        playback.SelectCatalog(catalog);
         queueOpen = false;
         CancelRequest();
         searchResult = null;
@@ -176,9 +199,10 @@ internal sealed partial class PlayerMenu
         openedPlaylist = null;
         sessionNotice = null;
         searchBox.Text = string.Empty;
+        page = browsePage = PlayerPage.Home;
         view = LibraryView.Search;
+        EndParticlePreview();
         SetEntries(Array.Empty<LibraryEntry>(), null);
-        Layout();
     }
 
     private void CancelAccountRequest()
@@ -190,61 +214,94 @@ internal sealed partial class PlayerMenu
         lookup.Cancellation.Dispose();
     }
 
-    private void LayoutAccount(int x, int y, int innerWidth)
+    private void LayoutAccount()
     {
-        accountTitle = new Rectangle(x, y + 70, innerWidth, 34);
-        accountHint = new Rectangle(x, accountTitle.Bottom + 2, innerWidth, 26);
-        int qrSize = Math.Clamp(height - 270, 132, 232);
-        qrSize = Math.Min(qrSize, Math.Max(1, innerWidth));
-        int center = x + innerWidth / 2;
-        accountQr = new Rectangle(center - qrSize / 2, accountHint.Bottom + 8, qrSize, qrSize);
-        LayoutAccountActions();
+        if (SignedIn)
+        {
+            accountTitle = pageTitle;
+            accountHint = new Rectangle(pageBody.X, pageBody.Y, pageBody.Width, 34);
+            accountStatus = new Rectangle(pageBody.X, accountHint.Bottom + 3, pageBody.Width, 28);
+            accountAction = new Rectangle(pageBody.X, accountStatus.Bottom + 14, Math.Min(170, pageBody.Width), 40);
+            return;
+        }
+
+        int inset = panel.Width >= 580 ? 24 : 12;
+        int switchWidth = Math.Min(128, panel.Width / 3);
+        signInSwitch = new Rectangle(close.X - switchWidth - 6, close.Y, switchWidth, close.Height);
+        signInBrand = new Rectangle(panel.X + inset, close.Y, signInSwitch.X - panel.X - inset - 6, close.Height);
+        int contentWidth = panel.Width - inset * 2;
+        accountTitle = new Rectangle(panel.X + inset, panel.Y + 54, contentWidth, 36);
+        accountHint = new Rectangle(accountTitle.X, accountTitle.Bottom + 2, contentWidth, 26);
+        int qrSize = Math.Min(Math.Clamp(panel.Height - 216, 42, 236), Math.Max(1, contentWidth));
+        accountQr = new Rectangle(panel.Center.X - qrSize / 2, accountHint.Bottom + 6, qrSize, qrSize);
+        LayoutSignInActions(accountRequest?.Prompt.HasQr == true);
     }
 
-    private void LayoutAccountActions()
+    private void LayoutSignInActions(bool hasQr)
     {
-        int statusTop = accountRequest?.Prompt.QrAddress is not null ? accountQr.Bottom + 8 : accountHint.Bottom + 16;
+        int statusTop = hasQr ? accountQr.Bottom + 6 : accountHint.Bottom + 16;
         accountStatus = new Rectangle(accountHint.X, statusTop, accountHint.Width, 30);
         int actionWidth = Math.Min(188, ShowWebsiteAction ? (accountHint.Width - 8) / 2 : accountHint.Width);
         int left = accountHint.Center.X - (ShowWebsiteAction ? actionWidth + 4 : actionWidth / 2);
-        accountAction = new Rectangle(left, accountStatus.Bottom + 6, actionWidth, 44);
-        websiteAction = new Rectangle(accountAction.Right + 8, accountAction.Top, actionWidth, 44);
+        accountAction = new Rectangle(left, accountStatus.Bottom + 6, actionWidth, 40);
+        websiteAction = new Rectangle(accountAction.Right + 8, accountAction.Top, actionWidth, 40);
     }
 
     private void DrawAccount(SpriteBatch b)
     {
-        LayoutAccountActions();
-        Fill(b, new Rectangle(accountTitle.X, accountTitle.Top - 7, accountTitle.Width, 1), Line);
-        DrawLabel(b, T("account.title"), accountTitle, Ink, 1.10f, centered: true);
-        if (account.Profile is { } profile)
+        bool signedIn = SignedIn;
+        DrawLabel(b, T(config.Provider == MusicProvider.QqMusic ? "qq.title" : "account.title"),
+            accountTitle, Ink, 1.18f, centered: !signedIn);
+        if (signedIn && account.Profile is { } profile)
         {
             string label = profile.Nickname.Length == 0 ? T("account.signed-in") :
                 translations.Get("account.signed-in-as", new { name = profile.Nickname }).ToString();
-            DrawLabel(b, label, accountHint, Ink, centered: true);
+            DrawLabel(b, label, accountHint, Ink);
             DrawLabel(b, T(accountError ?? sessionNotice ?? "account.saved"), accountStatus,
-                accountError is null ? MutedInk : AccentHover, 0.93f, centered: true);
+                accountError is null ? MutedInk : ErrorInk, 0.93f);
             DrawButton(b, accountAction, T("account.sign-out"), true);
             return;
         }
 
-        LoginPrompt prompt = accountRequest?.Prompt ?? new LoginPrompt(account.PreferWebsite ? "account.web-ready" : "account.generating");
-        DrawLabel(b, T(account.PreferWebsite ? "account.web-instructions" : "account.instructions"), accountHint, MutedInk, 0.93f, centered: true);
-        DrawQr(b, prompt.QrAddress);
+        LoginPrompt prompt = accountRequest?.Prompt ?? new LoginPrompt(PreferWebsite ? "account.web-ready" : "account.generating");
+        LayoutSignInActions(prompt.HasQr);
+        DrawBrand(b, signInBrand, T(ProviderLabel(config.Provider)), ProviderIcon(config.Provider));
+        DrawButton(b, signInSwitch, T("provider.switch"), true);
+        string instructions = config.Provider == MusicProvider.QqMusic ? "qq.instructions" :
+            PreferWebsite ? "account.web-instructions" : "account.instructions";
+        DrawLabel(b, T(instructions), accountHint, MutedInk, 0.93f, centered: true);
+        DrawQr(b, prompt);
         DrawLabel(b, T(accountError ?? (prompt.MessageKey == "account.generating" ? sessionNotice : null) ?? prompt.MessageKey),
-            accountStatus, accountError is null ? MutedInk : AccentHover, 0.93f, centered: true);
-        string action = WebsitePending ? "account.web-cancel" : account.PreferWebsite ? "account.web-open" :
-            prompt.QrAddress is null ? "account.retry" : "account.refresh";
-        DrawButton(b, accountAction, T(action), CanUseAccountAction, primary: account.PreferWebsite && !WebsitePending);
+            accountStatus, accountError is null ? MutedInk : ErrorInk, 0.93f, centered: true);
+        string action = WebsitePending ? "account.web-cancel" : PreferWebsite ? "account.web-open" :
+            prompt.HasQr ? "account.refresh" : "account.retry";
+        DrawButton(b, accountAction, T(action), CanUseAccountAction, primary: PreferWebsite && !WebsitePending);
         if (ShowWebsiteAction)
             DrawButton(b, websiteAction, T("account.web-alternative"), true);
     }
 
-    private void DrawQr(SpriteBatch b, string? address)
+    private void DrawQr(SpriteBatch b, LoginPrompt prompt)
     {
-        if (address != qrAddress)
+        string? address = prompt.QrAddress;
+        if (address != qrAddress || !ReferenceEquals(prompt.QrImage, qrImage))
         {
             ReleaseQr();
-            if (address is not null)
+            if (prompt.QrImage is { } bytes)
+            {
+                try
+                {
+                    using var image = new MemoryStream(bytes, writable: false);
+                    qrTexture = Texture2D.FromStream(b.GraphicsDevice, image);
+                    qrImage = bytes;
+                }
+                catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException)
+                {
+                    warn($"Could not render QQ Music QR ({error.GetType().Name}).");
+                    CancelAccountRequest();
+                    accountError = "qq.qr-error";
+                }
+            }
+            else if (address is not null)
             {
                 QrCode qr = QrCode.EncodeText(address, QrCode.Ecc.Medium);
                 const int quietZone = 4;
@@ -268,7 +325,8 @@ internal sealed partial class PlayerMenu
         if (qrTexture is not { } texture)
             return;
         FillRounded(b, accountQr, Color.White, 8);
-        int dimension = Math.Max(1, (accountQr.Width - 8) / texture.Width) * texture.Width;
+        int available = Math.Max(1, accountQr.Width - 8);
+        int dimension = texture.Width > available ? available : available / texture.Width * texture.Width;
         var area = new Rectangle(accountQr.Center.X - dimension / 2, accountQr.Center.Y - dimension / 2, dimension, dimension);
         b.Draw(texture, area, Color.White);
     }
@@ -278,6 +336,7 @@ internal sealed partial class PlayerMenu
         qrTexture?.Dispose();
         qrTexture = null;
         qrAddress = null;
+        qrImage = null;
     }
 
     private sealed class AccountRequest
@@ -303,5 +362,5 @@ internal sealed partial class PlayerMenu
 
     private enum AccountMethod { Restore, Qr, Website }
 
-    private sealed record AccountResult(NeteaseProfile? Profile, NeteaseLogin? Login = null, string? Error = null);
+    private sealed record AccountResult(MusicProfile? Profile, MusicLogin? Login = null, string? Error = null);
 }

@@ -26,7 +26,7 @@ internal sealed class NeteaseBrowserLogin
         this.profileDirectory = profileDirectory;
     }
 
-    public async Task<NeteaseLogin> OpenAsync(string title, Func<string, CancellationToken, Task<NeteaseLogin?>> verify,
+    public async Task<MusicLogin> OpenAsync(string title, Func<string, CancellationToken, Task<MusicLogin?>> verify,
         CancellationToken token)
     {
         await WindowSlot.WaitAsync(token).ConfigureAwait(false);
@@ -55,18 +55,18 @@ internal sealed class NeteaseBrowserLogin
         private readonly IntPtr owner;
         private readonly string loaderDirectory;
         private readonly string profileDirectory;
-        private readonly Func<string, CancellationToken, Task<NeteaseLogin?>> verify;
+        private readonly Func<string, CancellationToken, Task<MusicLogin?>> verify;
         private readonly CancellationToken caller;
-        private readonly TaskCompletionSource<NeteaseLogin> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<MusicLogin> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> posted = new();
         private CoreWebView2Controller? controller;
         private CancellationTokenSource? lifetime;
         private IntPtr handle;
-        private NeteaseLogin? login;
+        private MusicLogin? login;
         private Exception? failure;
 
         public SignInWindow(string title, IntPtr owner, string loaderDirectory, string profileDirectory,
-            Func<string, CancellationToken, Task<NeteaseLogin?>> verify, CancellationToken caller)
+            Func<string, CancellationToken, Task<MusicLogin?>> verify, CancellationToken caller)
         {
             this.title = title;
             this.owner = owner;
@@ -76,7 +76,7 @@ internal sealed class NeteaseBrowserLogin
             this.caller = caller;
         }
 
-        public Task<NeteaseLogin> Completion => completion.Task;
+        public Task<MusicLogin> Completion => completion.Task;
 
         public void Run()
         {
@@ -138,7 +138,7 @@ internal sealed class NeteaseBrowserLogin
             else if (login is not null)
                 completion.TrySetResult(login);
             else
-                completion.TrySetException(new NeteaseException("account.web-cancelled"));
+                completion.TrySetException(new MusicServiceException("account.web-cancelled"));
         }
 
         private async Task SignInAsync(CancellationToken token)
@@ -171,7 +171,7 @@ internal sealed class NeteaseBrowserLogin
             catch (OperationCanceledException) { }
             catch (WebView2RuntimeNotFoundException)
             {
-                failure = new NeteaseException("account.web-runtime");
+                failure = new MusicServiceException("account.web-runtime");
             }
             catch (Exception error)
             {
@@ -210,13 +210,13 @@ internal sealed class NeteaseBrowserLogin
             {
                 if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)
                 {
-                    failure = new NeteaseException("account.web-failed");
+                    failure = new MusicServiceException("account.web-failed");
                     lifetime?.Cancel();
                 }
             };
         }
 
-        private async Task<NeteaseLogin> WaitForLoginAsync(CoreWebView2 view, CancellationToken token)
+        private async Task<MusicLogin> WaitForLoginAsync(CoreWebView2 view, CancellationToken token)
         {
             string? lastSession = null;
             long nextCheckAt = 0;
@@ -235,7 +235,7 @@ internal sealed class NeteaseBrowserLogin
 
                 lastSession = session;
                 nextCheckAt = Environment.TickCount64 + 8_000;
-                NeteaseLogin? verified = await verify(session, token);
+                MusicLogin? verified = await verify(session, token);
                 if (verified is not null)
                     return verified;
             }

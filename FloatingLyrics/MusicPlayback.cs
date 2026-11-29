@@ -2,29 +2,30 @@ namespace FloatingLyrics;
 
 internal enum PlaybackStatus { Idle, Opening, Playing, Paused, Ended, Error }
 
-internal sealed class NeteasePlayback : IDisposable
+internal sealed class MusicPlayback : IDisposable
 {
-    private readonly NeteaseCatalog catalog;
-    private readonly NeteaseAudioDownload download = new();
+    private IMusicCatalog catalog;
+    private readonly MusicAudioDownload download = new();
     private readonly bool animateLyrics;
     private readonly Action<string> warn;
     private CancellationTokenSource? lifetime;
     private Task<OpenResult>? opening;
     private Task<LrcTimeline>? lyricsRequest;
-    private NeteaseAudioTrack? audio;
+    private MusicAudioTrack? audio;
     private long? seekTarget;
     private LrcTimeline timeline = LrcTimeline.Empty;
     private readonly PlaybackQueue queue = new();
     private int failedOpenings;
 
-    public NeteasePlayback(NeteaseCatalog catalog, bool animateLyrics, Action<string> warn)
+    public MusicPlayback(IMusicCatalog catalog, bool animateLyrics, LyricTransition lyrics, Action<string> warn)
     {
         this.catalog = catalog;
         this.animateLyrics = animateLyrics;
+        Lyrics = lyrics;
         this.warn = warn;
     }
 
-    public NeteaseSong? Song { get; private set; }
+    public MusicSong? Song { get; private set; }
     public PlaybackStatus Status { get; private set; }
     public long PositionMs { get; private set; }
     public long DurationMs { get; private set; }
@@ -34,19 +35,25 @@ internal sealed class NeteasePlayback : IDisposable
     public int QueueIndex => queue.Index;
     public PlaybackMode Mode => queue.Mode;
     public bool CanChangeTrack => queue.Count > 1;
-    public NeteaseSong QueuedSong(int index) => queue[index];
-    public LyricTransition Lyrics { get; } = new();
+    public MusicSong QueuedSong(int index) => queue[index];
+    public LyricTransition Lyrics { get; }
 
-    public void Play(NeteaseSong song)
+    public void SelectCatalog(IMusicCatalog selected)
+    {
+        Stop();
+        catalog = selected;
+    }
+
+    public void Play(MusicSong song)
     {
         queue.Clear();
         failedOpenings = 0;
         StartSong(song);
     }
 
-    public bool PlayPlaylist(IEnumerable<NeteaseSong> songs, NeteaseSong? startAt = null)
+    public bool PlayPlaylist(IEnumerable<MusicSong> songs, MusicSong? startAt = null)
     {
-        NeteaseSong[] playable = songs.Where(song => song.CanPlay).ToArray();
+        MusicSong[] playable = songs.Where(song => song.CanPlay).ToArray();
         if (playable.Length == 0)
             return false;
 
@@ -197,7 +204,7 @@ internal sealed class NeteasePlayback : IDisposable
         download.Dispose();
     }
 
-    private void StartSong(NeteaseSong song, bool preserveDissolve = false)
+    private void StartSong(MusicSong song, bool preserveDissolve = false)
     {
         Reset(preserveDissolve);
         Song = song;
@@ -210,31 +217,32 @@ internal sealed class NeteasePlayback : IDisposable
         lifetime = new CancellationTokenSource();
         CancellationToken token = lifetime.Token;
         Status = PlaybackStatus.Opening;
-        opening = Task.Run(() => PrepareAsync(song, token));
+        IMusicCatalog source = catalog;
+        opening = Task.Run(() => PrepareAsync(source, song, token));
     }
 
-    private async Task<OpenResult> PrepareAsync(NeteaseSong song, CancellationToken token)
+    private async Task<OpenResult> PrepareAsync(IMusicCatalog source, MusicSong song, CancellationToken token)
     {
         MemoryStream? content = null;
         try
         {
-            Uri address = await catalog.GetStreamAddressAsync(song, token).ConfigureAwait(false);
-            content = await download.DownloadAsync(address, token).ConfigureAwait(false);
+            Uri address = await source.GetStreamAddressAsync(song, token).ConfigureAwait(false);
+            content = await download.DownloadAsync(address, source.Provider, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            var track = new NeteaseAudioTrack(content, warn);
+            var track = new MusicAudioTrack(content, warn);
             content = null;
             return new OpenResult(track, null);
         }
-        catch (NeteaseException error)
+        catch (MusicServiceException error)
         {
             if (error.MessageKey == "online.media-download")
-                warn($"Could not load NetEase audio from the CDN (HTTP {error.Code}).");
+                warn($"Could not load {source.Provider} audio from the CDN (HTTP {error.Code}).");
             return new OpenResult(null, error.MessageKey);
         }
         catch (OperationCanceledException) { return new OpenResult(null, null); }
         catch (Exception error)
         {
-            warn($"Could not open NetEase audio ({error.GetType().Name}).");
+            warn($"Could not open {source.Provider} audio ({error.GetType().Name}).");
             return new OpenResult(null, "online.audio");
         }
         finally
@@ -243,7 +251,7 @@ internal sealed class NeteasePlayback : IDisposable
         }
     }
 
-    private async Task<LrcTimeline> FetchLyricsAsync(NeteaseSong song, int width, long duration, bool preferJapanese, CancellationToken token)
+    private async Task<LrcTimeline> FetchLyricsAsync(MusicSong song, int width, long duration, bool preferJapanese, CancellationToken token)
     {
         try
         {
@@ -253,7 +261,7 @@ internal sealed class NeteasePlayback : IDisposable
         catch (OperationCanceledException) { return LrcTimeline.Empty; }
         catch (Exception error)
         {
-            warn($"Could not load NetEase lyrics ({error.GetType().Name}).");
+            warn($"Could not load music lyrics ({error.GetType().Name}).");
             return LrcTimeline.Empty;
         }
     }
@@ -293,7 +301,7 @@ internal sealed class NeteasePlayback : IDisposable
 
     private void AudioFailed(Exception error)
     {
-        warn($"NetEase playback failed ({error.GetType().Name}).");
+        warn($"Music playback failed ({error.GetType().Name}).");
         Fail("online.audio");
     }
 
@@ -331,5 +339,5 @@ internal sealed class NeteasePlayback : IDisposable
     private static async Task ReleaseUnusedAsync(Task<OpenResult> waiting) =>
         (await waiting.ConfigureAwait(false)).Audio?.Dispose();
 
-    private sealed record OpenResult(NeteaseAudioTrack? Audio, string? Error);
+    private sealed record OpenResult(MusicAudioTrack? Audio, string? Error);
 }

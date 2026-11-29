@@ -9,81 +9,67 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu : IClickableMenu
 {
-    private const int RowHeight = 48;
     private const long SkipMs = 5_000;
-    private static readonly Color Ink = new(39, 30, 37);
-    private static readonly Color MutedInk = new(101, 81, 91);
-    private static readonly Color Accent = new(193, 38, 62);
-    private static readonly Color AccentHover = new(165, 25, 50);
-    private static readonly Color Surface = new(255, 252, 253);
-    private static readonly Color TrackBackground = new(246, 239, 242);
-    private static readonly Color Line = new(232, 220, 226);
-    private static readonly Color PlayingBackground = new(253, 227, 233);
-    private static readonly Color HoverBackground = new(250, 236, 241);
 
-    private readonly NeteasePlayback playback;
+    private readonly MusicPlayback playback;
     private readonly GameText text;
     private readonly ITranslationHelper translations;
-    private readonly NeteaseCatalog catalog;
     private readonly ModConfig config;
     private readonly Action<int> saveGlow;
     private readonly Action<string> warn;
     private readonly TextBox searchBox;
-    private readonly Rectangle[] glowChoices = new Rectangle[ModConfig.MaxGlow + 1];
 
+    private PlayerPage page;
+    private PlayerPage browsePage;
     private LibraryView view;
     private LibraryEntry[] entries = Array.Empty<LibraryEntry>();
     private LibraryResult? searchResult;
     private LibraryEntry[]? importedPlaylists;
-    private NeteasePlaylist? openedPlaylist;
+    private MusicPlaylist? openedPlaylist;
     private string? notice;
     private Task<LibraryResult>? request;
     private CancellationTokenSource? requestCancellation;
     private Point hover = new(-1, -1);
     private int firstRow;
     private int selectedRow = -1;
-    private int visibleRows;
     private double? dragPosition;
     private bool hasPlayableTracks;
-    private bool glowOpen;
-    private LyricInk? glowPreview;
 
-    private Rectangle title;
-    private Rectangle close;
-    private Rectangle navRule;
-    private Rectangle glowToggle;
-    private Rectangle glowPanel;
-    private Rectangle glowExample;
-    private Rectangle glowDone;
-    private Rectangle searchTab;
-    private Rectangle playlistTab;
+    private Rectangle searchField;
+    private Rectangle searchAction;
     private Rectangle refresh;
-    private Rectangle libraryHeading;
-    private Rectangle libraryAction;
+    private Rectangle libraryBack;
     private Rectangle playAll;
     private Rectangle libraryStatus;
-    private Rectangle list;
-    private Rectangle previousPage;
-    private Rectangle nextPage;
+    private TrackTable libraryTable;
 
-    public PlayerMenu(NeteasePlayback playback, GameText text, ITranslationHelper translations, NeteaseCatalog catalog,
-        NeteaseAccount account, ModConfig config, Action<int> saveGlow, Action<string> warn)
+    private bool IsLibraryPage => page is PlayerPage.Search or PlayerPage.Playlists;
+
+    public PlayerMenu(MusicPlayback playback, LyricRenderer renderer, GameText text, ITranslationHelper translations, MusicService netEase,
+        MusicService qqMusic, ModConfig config, Action<MusicProvider> saveProvider, Action<int> saveGlow,
+        Action<LyricParticleStyle> saveParticleStyle, Action<string> warn)
     {
         this.playback = playback;
+        this.renderer = renderer;
         this.text = text;
         this.translations = translations;
-        this.catalog = catalog;
-        this.account = account;
+        this.netEase = netEase;
+        this.qqMusic = qqMusic;
         this.config = config;
+        this.saveProvider = saveProvider;
         this.saveGlow = saveGlow;
+        this.saveParticleStyle = saveParticleStyle;
         this.warn = warn;
 
         searchBox = new TextBox(Game1.content.Load<Texture2D>("LooseSprites/textBox"), null, Game1.smallFont, Ink)
             { textLimit = 96, limitWidth = false };
         searchBox.OnEnterPressed += _ => Search();
-        Layout();
-        if (account.Profile is null)
+        if (config.Provider == MusicProvider.None || (!SignedIn && !account.HasSession))
+            OpenProviderPicker();
+        else if (!SignedIn)
             OpenAccountPanel();
+        else
+            Layout();
     }
 
     public override void gameWindowSizeChanged(Rectangle oldBounds, Rectangle newBounds) => Layout();
@@ -97,42 +83,49 @@ internal sealed partial class PlayerMenu : IClickableMenu
             exitThisMenu(playSound);
             return;
         }
-        if (glowToggle.Contains(x, y))
+        if (choosingProvider)
         {
-            ToggleGlow();
+            ClickProvider(x, y);
             return;
         }
-        if (glowOpen)
-        {
-            if (glowDone.Contains(x, y) || !glowPanel.Contains(x, y))
-                glowOpen = false;
-            for (int i = 0; i < glowChoices.Length; i++)
-            {
-                if (glowChoices[i].Contains(x, y))
-                {
-                    saveGlow(i);
-                    break;
-                }
-            }
-            return;
-        }
-        if (accountToggle.Contains(x, y))
-        {
-            ToggleAccountPanel();
-            return;
-        }
-        if (accountOpen)
+        if (!SignedIn)
         {
             ClickAccount(x, y);
             return;
         }
-        if (account.Profile is null)
+        if (switchPlatform.Contains(x, y))
         {
-            OpenAccountPanel();
+            OpenProviderPicker();
             return;
         }
-        if (!queueOpen && view == LibraryView.Search && libraryHeading.Contains(x, y))
+        if (brand.Contains(x, y))
         {
+            ToggleAccountPanel();
+            return;
+        }
+        if (searchTab.Contains(x, y))
+        {
+            SelectPage(PlayerPage.Search);
+            return;
+        }
+        if (playlistTab.Contains(x, y))
+        {
+            SelectPage(PlayerPage.Playlists);
+            return;
+        }
+        if (glowTab.Contains(x, y))
+        {
+            SelectPage(PlayerPage.Glow);
+            return;
+        }
+        if (particleTab.Contains(x, y))
+        {
+            SelectPage(PlayerPage.Particles);
+            return;
+        }
+        if (!accountOpen && page == PlayerPage.Search && searchField.Contains(x, y) && (!queueOpen || !queuePanel.Contains(x, y)))
+        {
+            queueOpen = false;
             searchBox.SelectMe();
             return;
         }
@@ -140,36 +133,40 @@ internal sealed partial class PlayerMenu : IClickableMenu
         ReleaseSearchFocus();
         if (ClickPlayback(x, y))
             return;
-        if (searchTab.Contains(x, y))
+        if (queueOpen && queuePanel.Contains(x, y))
         {
-            queueOpen = false;
-            ShowSearch();
-        }
-        else if (playlistTab.Contains(x, y))
-        {
-            queueOpen = false;
-            ShowAccountPlaylists();
-        }
-        else if (queueOpen)
             ClickQueue(x, y);
+            return;
+        }
+        queueOpen = false;
+        if (accountOpen)
+            ClickAccount(x, y);
+        else if (page == PlayerPage.Glow)
+            ClickGlow(x, y);
+        else if (page == PlayerPage.Particles)
+            ClickParticles(x, y);
+        else if (IsLibraryPage)
+            ClickLibrary(x, y);
+    }
+
+    private void ClickLibrary(int x, int y)
+    {
+        if (view == LibraryView.Search && searchAction.Contains(x, y))
+            Search();
         else if (view != LibraryView.Search && refresh.Contains(x, y))
             RefreshLibrary();
         else if (view == LibraryView.PlaylistTracks && playAll.Contains(x, y))
             PlayAll();
-        else if (libraryAction.Contains(x, y))
-            UseLibraryAction();
-        else if (entries.Length > visibleRows && previousPage.Contains(x, y))
-            Scroll(-visibleRows);
-        else if (entries.Length > visibleRows && nextPage.Contains(x, y))
-            Scroll(visibleRows);
-        else if (list.Contains(x, y))
+        else if (view == LibraryView.PlaylistTracks && libraryBack.Contains(x, y))
+            ShowAccountPlaylists();
+        else if (entries.Length > libraryTable.Capacity && libraryTable.Previous.Contains(x, y))
+            Scroll(-libraryTable.Capacity);
+        else if (entries.Length > libraryTable.Capacity && libraryTable.Next.Contains(x, y))
+            Scroll(libraryTable.Capacity);
+        else if (libraryTable.HitRow(x, y) is int row && firstRow + row < entries.Length)
         {
-            int index = firstRow + (y - list.Y) / RowHeight;
-            if (index < entries.Length && GetRow(index - firstRow).Contains(x, y))
-            {
-                selectedRow = index;
-                UseSelected();
-            }
+            selectedRow = firstRow + row;
+            UseSelected();
         }
     }
 
@@ -190,28 +187,31 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void receiveScrollWheelAction(int direction)
     {
-        if (!glowOpen && !accountOpen)
-        {
-            int amount = direction > 0 ? -1 : 1;
-            if (queueOpen)
-                ScrollQueue(amount);
-            else
-                Scroll(amount);
-        }
+        if (choosingProvider || accountOpen || !SignedIn)
+            return;
+
+        int amount = direction > 0 ? -1 : 1;
+        if (queueOpen)
+            ScrollQueue(amount);
+        else if (IsLibraryPage)
+            Scroll(amount);
     }
 
     public override void receiveKeyPress(Keys key)
     {
-        if (glowOpen)
+        if (choosingProvider)
         {
-            switch (key)
-            {
-                case Keys.Escape or Keys.Enter or Keys.G: glowOpen = false; break;
-                case Keys.Left: saveGlow(Math.Max(0, config.LyricGlow - 1)); break;
-                case Keys.Right: saveGlow(Math.Min(ModConfig.MaxGlow, config.LyricGlow + 1)); break;
-                case Keys.Home: saveGlow(0); break;
-                case Keys.End: saveGlow(ModConfig.MaxGlow); break;
-            }
+            HandleProviderKey(key);
+            return;
+        }
+        if (accountOpen || !SignedIn)
+        {
+            if (key == Keys.Enter || (key == Keys.F5 && !SignedIn && !WebsitePending))
+                UseAccountAction();
+            else if (key == Keys.Tab || (!SignedIn && (key is Keys.Escape or Keys.L)))
+                OpenProviderPicker();
+            else if (key is Keys.Escape or Keys.L)
+                CloseAccountPanel();
             return;
         }
         if (searchBox.Selected)
@@ -220,31 +220,13 @@ internal sealed partial class PlayerMenu : IClickableMenu
                 ReleaseSearchFocus();
             return;
         }
-        if (key == Keys.L)
-        {
-            ToggleAccountPanel();
+        if (!queueOpen && ((page == PlayerPage.Glow && HandleGlowKey(key)) || (page == PlayerPage.Particles && HandleParticleKey(key))))
             return;
-        }
-        if (accountOpen)
-        {
-            if (key == Keys.Enter || (key == Keys.F5 && account.Profile is null && !WebsitePending))
-                UseAccountAction();
-            else if (key == Keys.Escape)
-                CloseAccountPanel();
-            else if (key == Keys.G)
-                ToggleGlow();
-            return;
-        }
-        if (account.Profile is null && key is not (Keys.Escape or Keys.G))
-        {
-            if (key is Keys.Enter or Keys.Tab)
-                OpenAccountPanel();
-            return;
-        }
 
         switch (key)
         {
             case Keys.Escape or Keys.Back when queueOpen: queueOpen = false; break;
+            case Keys.Escape when !IsLibraryPage && page != PlayerPage.Home: SelectPage(browsePage); break;
             case Keys.Escape: exitThisMenu(); break;
             case Keys.Space: Toggle(); break;
             case Keys.Left: playback.Seek(playback.PositionMs - SkipMs); break;
@@ -256,21 +238,51 @@ internal sealed partial class PlayerMenu : IClickableMenu
             case Keys.Up when queueOpen: MoveQueueSelection(-1); break;
             case Keys.Down when queueOpen: MoveQueueSelection(1); break;
             case Keys.Enter when queueOpen: SelectQueuedSong(queueSelection); break;
-            case Keys.Up: MoveSelection(-1); break;
-            case Keys.Down: MoveSelection(1); break;
-            case Keys.Enter: UseSelected(); break;
-            case Keys.F5: RefreshLibrary(); break;
-            case Keys.G: ToggleGlow(); break;
-            case Keys.Back when view == LibraryView.PlaylistTracks: ShowAccountPlaylists(); break;
-            case Keys.Tab when view == LibraryView.Search && !queueOpen: searchBox.SelectMe(); break;
+            case Keys.Up when IsLibraryPage: MoveSelection(-1); break;
+            case Keys.Down when IsLibraryPage: MoveSelection(1); break;
+            case Keys.Enter when IsLibraryPage: UseSelected(); break;
+            case Keys.F5 when IsLibraryPage: RefreshLibrary(); break;
+            case Keys.G: SelectPage(page == PlayerPage.Glow ? browsePage : PlayerPage.Glow); break;
+            case Keys.P: SelectPage(page == PlayerPage.Particles ? browsePage : PlayerPage.Particles); break;
+            case Keys.L: OpenAccountPanel(); break;
+            case Keys.Back when page == PlayerPage.Playlists && view == LibraryView.PlaylistTracks: ShowAccountPlaylists(); break;
+            case Keys.Tab when !queueOpen && (page is PlayerPage.Search or PlayerPage.Home):
+            case Keys.S:
+                SelectPage(PlayerPage.Search);
+                searchBox.SelectMe();
+                break;
+            case Keys.I: SelectPage(PlayerPage.Playlists); break;
             default: base.receiveKeyPress(key); break;
         }
+    }
+
+    private void SelectPage(PlayerPage next)
+    {
+        ReleaseSearchFocus();
+        if (accountOpen)
+            CloseAccountPanel();
+        queueOpen = false;
+        dragPosition = null;
+        if (next is not (PlayerPage.Glow or PlayerPage.Particles))
+            browsePage = next;
+        if (next == PlayerPage.Search)
+            ShowSearch();
+        else if (next == PlayerPage.Playlists && (view != LibraryView.PlaylistTracks || page == PlayerPage.Playlists))
+            ShowAccountPlaylists();
+        else if (next == PlayerPage.Particles && page != next)
+            particleFocus = (int)config.ParticleStyle;
+        if (next != PlayerPage.Particles)
+            EndParticlePreview();
+        page = next;
     }
 
     public override void update(GameTime time)
     {
         base.update(time);
+        if (choosingProvider)
+            return;
         UpdateAccount();
+        AdvanceParticlePreview(time);
         if (playback.NoticeKey == "online.login")
         {
             RequireNewSignIn();
@@ -298,58 +310,61 @@ internal sealed partial class PlayerMenu : IClickableMenu
         ReleaseSearchFocus();
         CancelRequest();
         CloseAccountPanel();
-        glowPreview?.Dispose();
-        glowPreview = null;
+        ReleaseSettingsPreview();
         base.cleanupBeforeExit();
     }
 
     public override void draw(SpriteBatch b)
     {
-        Fill(b, new Rectangle(0, 0, Game1.uiViewport.Width, Game1.uiViewport.Height), Color.Black * 0.55f);
-        var panel = new Rectangle(xPositionOnScreen, yPositionOnScreen, width, height);
-        var shadow = new Rectangle(panel.X, panel.Y + 7, panel.Width, panel.Height);
-        FillRounded(b, shadow, Color.Black * 0.30f, 18);
-        FillRounded(b, panel, Surface, 18);
-        FillRounded(b, new Rectangle(title.X - 10, title.Center.Y - 12, 4, 24), Accent, 2);
-        DrawLabel(b, T("menu.title"), title, Ink, 1.20f);
-        DrawButton(b, close, T("menu.close"), true);
-        DrawButton(b, glowToggle, translations.Get("glow.button", new { level = config.LyricGlow }).ToString(), true, primary: glowOpen);
-        DrawButton(b, accountToggle, T(account.Profile is null ? "account.sign-in" : "account.button"), true, primary: accountOpen);
-        if (accountOpen)
+        DrawFrame(b);
+        if (choosingProvider)
+            DrawProviders(b);
+        else if (!SignedIn)
             DrawAccount(b);
         else
         {
-            Fill(b, navRule, Line);
+            DrawSidebar(b);
+            if (accountOpen)
+                DrawAccount(b);
+            else if (IsLibraryPage)
+                DrawLibrary(b);
+            else if (page == PlayerPage.Glow)
+                DrawGlow(b);
+            else if (page == PlayerPage.Particles)
+                DrawParticles(b);
+            else
+                DrawHome(b);
+            DrawPlayback(b);
             if (queueOpen)
                 DrawQueue(b);
-            else
-                DrawLibrary(b);
-            DrawPlayback(b);
         }
-        if (glowOpen)
-            DrawGlow(b);
+        DrawClose(b);
         drawMouse(b);
     }
 
     private void DrawLibrary(SpriteBatch b)
     {
-        DrawTab(b, playlistTab, T("playlists.account-tab"), view != LibraryView.Search);
-        DrawTab(b, searchTab, T("playlists.search-tab"), view == LibraryView.Search);
         switch (view)
         {
             case LibraryView.Search:
+                DrawLabel(b, T("playlists.search-tab"), pageTitle, Ink, 1.18f);
                 DrawSearch(b);
-                DrawButton(b, libraryAction, T("online.search"), true, primary: true);
+                DrawButton(b, searchAction, T("online.search"), true, primary: true);
                 break;
             case LibraryView.AccountPlaylists:
+                DrawLabel(b, T("nav.playlists"), pageTitle, Ink, 1.18f);
                 if (entries.Length > 0)
-                    DrawLabel(b, translations.Get("playlists.imported", new { count = entries.Length }).ToString(), libraryHeading, Ink);
+                {
+                    var heading = new Rectangle(pageBody.X, refresh.Y, refresh.X - pageBody.X - 8, refresh.Height);
+                    string imported = translations.Get("playlists.imported", new { count = entries.Length }).ToString();
+                    DrawLabel(b, imported, heading, MutedInk, 0.91f);
+                }
                 DrawButton(b, refresh, T("menu.refresh"), request is null);
                 break;
             case LibraryView.PlaylistTracks:
-                DrawLabel(b, openedPlaylist!.Name, libraryHeading, Ink, 1.04f);
+                DrawLabel(b, openedPlaylist!.Name, pageTitle, Ink, 1.18f);
                 DrawButton(b, refresh, T("menu.refresh"), request is null);
-                DrawButton(b, libraryAction, T("playlists.back"), true);
+                DrawButton(b, libraryBack, T("playlists.back"), true);
                 DrawButton(b, playAll, T("playlists.play-all"), request is null && hasPlayableTracks, primary: true);
                 break;
         }
@@ -357,143 +372,125 @@ internal sealed partial class PlayerMenu : IClickableMenu
         if ((notice ?? playback.NoticeKey ?? sessionNotice) is { } status)
             DrawLabel(b, T(status), libraryStatus, MutedInk, 0.85f);
 
-        int last = Math.Min(firstRow + visibleRows, entries.Length);
+        if (entries.Length > 0)
+            DrawTableHeader(b, libraryTable.Header, view != LibraryView.AccountPlaylists);
+        int last = Math.Min(firstRow + libraryTable.Capacity, entries.Length);
         for (int index = firstRow; index < last; index++)
-            DrawEntry(b, entries[index], GetRow(index - firstRow), index == selectedRow);
+            DrawEntry(b, entries[index], libraryTable.Row(index - firstRow), index == selectedRow);
 
-        DrawPagination(b, firstRow, last, entries.Length);
+        DrawPagination(b, libraryTable, firstRow, last, entries.Length);
     }
 
     private void DrawEntry(SpriteBatch b, LibraryEntry entry, Rectangle row, bool selected)
     {
         bool active = entry.Song is { } song && song.Id == playback.Song?.Id;
-        FillRounded(b, row, active ? PlayingBackground : selected || row.Contains(hover) ? HoverBackground : TrackBackground, 7);
         if (selected || active)
+        {
+            FillRounded(b, row, active ? PlayingBackground : HoverBackground, 6);
             FillRounded(b, new Rectangle(row.X + 2, row.Y + 7, 3, row.Height - 14), Accent, 2);
+        }
+        else if (row.Contains(hover))
+            FillRounded(b, row, HoverBackground, 6);
+        Fill(b, new Rectangle(row.X, row.Bottom, row.Width, 1), RowLine);
 
         bool unavailable = entry.Song is { CanPlay: false };
         string? detail = entry.Playlist is { } playlist
             ? translations.Get("playlists.track-count", new { count = playlist.TrackCount }).ToString()
-            : unavailable ? T("online.unavailable-short") : null;
-        int reserved = detail is not null ? 102 : active ? 17 : 0;
-        if (active)
-            FillRounded(b, new Rectangle(row.Right - 16, row.Center.Y - 4, 8, 8), Accent, 4);
+            : unavailable ? T("online.unavailable-short") : entry.Song is { DurationMs: > 0 } timed ? FormatTime(timed.DurationMs) : null;
+        Rectangle name = row;
+        name.X += 12;
+        name.Width -= 24 + DetailWidth(row.Width);
         if (detail is not null)
-            DrawLabel(b, detail, new Rectangle(row.Right - 106, row.Y, 96, row.Height), MutedInk, 0.8f, centered: true);
-        int labelWidth = row.Width - 24 - reserved;
-        Color labelColor = unavailable ? MutedInk : Ink;
-        if (entry.Song is { Artist.Length: > 0 } track)
+            DrawLabel(b, detail, DetailColumn(row), MutedInk, 0.81f, centered: true);
+        Color labelColor = unavailable ? MutedInk : active ? AccentHover : Ink;
+        if (entry.Song is { } track && HasArtistColumn(row))
         {
-            DrawLabel(b, track.Title, new Rectangle(row.X + 12, row.Y + 1, labelWidth, 24), labelColor, 0.93f);
-            DrawLabel(b, track.Artist, new Rectangle(row.X + 12, row.Y + 24, labelWidth, 17), MutedInk, 0.71f);
+            Rectangle artist = ArtistColumn(row);
+            name.Width = artist.X - name.X - 12;
+            DrawLabel(b, track.Title, name, labelColor, 0.94f);
+            DrawLabel(b, track.Artist, artist, MutedInk, 0.86f);
+        }
+        else if (entry.Song is { Artist.Length: > 0 } compactTrack && row.Height >= 30)
+        {
+            name.Height = row.Height / 2 + 3;
+            DrawLabel(b, compactTrack.Title, name, labelColor, 0.87f);
+            name.Y = name.Bottom;
+            name.Height = row.Bottom - name.Y;
+            DrawLabel(b, compactTrack.Artist, name, MutedInk, 0.71f);
         }
         else
-            DrawLabel(b, entry.Label, new Rectangle(row.X + 12, row.Y, labelWidth, row.Height), labelColor, 0.96f);
+            DrawLabel(b, entry.Song?.Title ?? entry.Label, name, labelColor, 0.94f);
+    }
+
+    private void DrawTableHeader(SpriteBatch b, Rectangle header, bool songs)
+    {
+        var name = new Rectangle(header.X + 12, header.Y, header.Width - 24, header.Height);
+        DrawLabel(b, T(songs ? "library.track" : "library.playlist"), name, MutedInk, 0.78f);
+        if (songs && HasArtistColumn(header))
+            DrawLabel(b, T("library.artist"), ArtistColumn(header), MutedInk, 0.78f);
+        DrawLabel(b, T(songs ? "library.duration" : "library.count"), DetailColumn(header), MutedInk, 0.78f, centered: true);
+        Fill(b, new Rectangle(header.X, header.Bottom - 1, header.Width, 1), RowLine);
+    }
+
+    private static bool HasArtistColumn(Rectangle row) => row.Width >= 365;
+    private static int DetailWidth(int width) => Math.Min(88, width / 3);
+    private static Rectangle DetailColumn(Rectangle row)
+    {
+        int width = DetailWidth(row.Width);
+        return new Rectangle(row.Right - width - 5, row.Y, width, row.Height);
+    }
+
+    private static Rectangle ArtistColumn(Rectangle row)
+    {
+        Rectangle detail = DetailColumn(row);
+        int x = row.X + (detail.X - row.X) * 56 / 100;
+        return new Rectangle(x, row.Y, detail.X - x - 8, row.Height);
     }
 
     private void DrawSearch(SpriteBatch b)
     {
-        FillRounded(b, libraryHeading, searchBox.Selected ? Accent : Line, 8);
-        Rectangle interior = libraryHeading;
-        interior.Inflate(-2, -2);
-        FillRounded(b, interior, Surface, 6);
+        FillRounded(b, searchField, searchBox.Selected ? Accent : RowLine, 8);
+        Rectangle interior = searchField;
+        interior.Inflate(-1, -1);
+        FillRounded(b, interior, Surface, 7);
         bool empty = string.IsNullOrEmpty(searchBox.Text);
-        string query = empty ? T("online.placeholder") : searchBox.Text;
-        DrawLabel(b, query, new Rectangle(libraryHeading.X + 10, libraryHeading.Y, libraryHeading.Width - 20, libraryHeading.Height),
-            empty ? MutedInk : Ink, 0.95f);
+        DrawMenuIcon(b, MenuIcon.Search, new Point(searchField.X + 16, searchField.Center.Y - 1), MutedInk);
+        var label = new Rectangle(searchField.X + 32, searchField.Y, searchField.Width - 40, searchField.Height);
+        DrawLabel(b, empty ? T("online.placeholder") : searchBox.Text, label, empty ? MutedInk : Ink, 0.95f);
     }
 
-    private void DrawGlow(SpriteBatch b)
+    private void LayoutLibrary()
     {
-        var shadow = new Rectangle(glowPanel.X - 2, glowPanel.Y + 4, glowPanel.Width + 4, glowPanel.Height);
-        FillRounded(b, shadow, Ink * 0.24f, 14);
-        FillRounded(b, glowPanel, Surface, 12);
-        DrawLabel(b, T("glow.title"), new Rectangle(glowPanel.X + 16, glowDone.Y, glowDone.X - glowPanel.X - 22, glowDone.Height),
-            Ink, 1.03f);
-        DrawButton(b, glowDone, T("glow.done"), true);
-        FillRounded(b, glowExample, new Color(45, 32, 40), 8);
-        if (glowPreview is null)
-        {
-            TextMask mask = TextRasterizer.Render(T("glow.example"), Math.Max(1, glowExample.Width - 22), TextRasterizer.LyricPixelSize);
-            glowPreview = LyricInk.Create(b.GraphicsDevice, mask);
-        }
-        glowPreview.Draw(b, new Vector2(glowExample.Center.X, glowExample.Center.Y), 0, 1, config.LyricGlow);
-        for (int i = 0; i < glowChoices.Length; i++)
-            DrawButton(b, glowChoices[i], i.ToString(), true, primary: config.LyricGlow == i);
+        int actionHeight = pageBody.Height < 230 ? 34 : 40;
+        int actionWidth = Math.Min(82, pageBody.Width / 4);
+        searchAction = new Rectangle(pageBody.Right - actionWidth, pageBody.Y, actionWidth, actionHeight);
+        searchField = new Rectangle(pageBody.X, pageBody.Y, pageBody.Width - actionWidth - 8, actionHeight);
+        searchBox.X = searchField.X;
+        searchBox.Y = searchField.Y;
+        searchBox.Width = searchField.Width;
+        refresh = searchAction;
+        libraryBack = new Rectangle(pageBody.X, pageBody.Y, actionWidth, actionHeight);
+        int playWidth = Math.Min(125, pageBody.Width / 3);
+        playAll = new Rectangle(refresh.X - playWidth - 8, pageBody.Y, playWidth, actionHeight);
+        libraryStatus = new Rectangle(pageBody.X + 2, searchField.Bottom + 2, pageBody.Width - 4, 23);
+        libraryTable = LayoutTable(new Rectangle(pageBody.X, libraryStatus.Bottom + 2, pageBody.Width,
+            pageBody.Bottom - libraryStatus.Bottom - 2));
     }
 
-    private void Layout()
+    private static TrackTable LayoutTable(Rectangle area)
     {
-        int viewWidth = Game1.uiViewport.Width;
-        int viewHeight = Game1.uiViewport.Height;
-        width = Math.Min(824, Math.Max(1, viewWidth - 24));
-        const int listTop = 192;
-        const int pagerHeight = 50;
-        int playerHeight = viewHeight < 540 ? 150 : 168;
-        const int bottom = 16;
-        visibleRows = Math.Clamp((viewHeight - listTop - pagerHeight - playerHeight - bottom - 22) / RowHeight, 1, 7);
-        height = listTop + RowHeight * visibleRows + pagerHeight + playerHeight + bottom;
-        xPositionOnScreen = (viewWidth - width) / 2;
-        yPositionOnScreen = Math.Max(0, (viewHeight - height) / 2);
-
-        int inset = width >= 580 ? 24 : 15;
-        int x = xPositionOnScreen + inset;
-        int y = yPositionOnScreen;
-        int innerWidth = width - 2 * inset;
-        int right = x + innerWidth;
-        int smallButtonWidth = Math.Min(84, innerWidth / 5);
-        int tabWidth = Math.Min(130, (innerWidth - smallButtonWidth - 14) / 2);
-
-        close = new Rectangle(right - smallButtonWidth, y + 14, smallButtonWidth, 44);
-        int glowWidth = Math.Min(118, innerWidth / 4);
-        glowToggle = new Rectangle(close.X - glowWidth - 8, close.Y, glowWidth, close.Height);
-        int accountWidth = Math.Min(106, innerWidth / 5);
-        accountToggle = new Rectangle(glowToggle.X - accountWidth - 8, close.Y, accountWidth, close.Height);
-        title = new Rectangle(x + 11, close.Y, accountToggle.X - x - 21, close.Height);
-        playlistTab = new Rectangle(x, y + 66, tabWidth, 44);
-        searchTab = new Rectangle(playlistTab.Right + 6, playlistTab.Y, tabWidth, 44);
-        refresh = new Rectangle(right - smallButtonWidth, playlistTab.Y, smallButtonWidth, 44);
-        navRule = new Rectangle(x, playlistTab.Bottom + 4, innerWidth, 1);
-        int toolbarY = y + 122;
-        libraryAction = new Rectangle(right - smallButtonWidth, toolbarY, smallButtonWidth, 44);
-        libraryHeading = new Rectangle(x, toolbarY, innerWidth - smallButtonWidth - 10, 44);
-        int playWidth = Math.Min(128, innerWidth / 3);
-        playAll = new Rectangle(right - playWidth, toolbarY, playWidth, 44);
-        if (view == LibraryView.PlaylistTracks)
-        {
-            libraryAction.X = x;
-            libraryHeading.X = libraryAction.Right + 10;
-            libraryHeading.Width = playAll.X - libraryHeading.X - 10;
-        }
-        libraryStatus = new Rectangle(x + 2, y + 170, innerWidth - 4, 20);
-        searchBox.X = libraryHeading.X;
-        searchBox.Y = libraryHeading.Y;
-        searchBox.Width = libraryHeading.Width;
-        list = new Rectangle(x, y + listTop, innerWidth, RowHeight * visibleRows);
-        previousPage = new Rectangle(x, list.Bottom + 1, smallButtonWidth, 44);
-        nextPage = new Rectangle(right - smallButtonWidth, list.Bottom + 1, smallButtonWidth, 44);
-        LayoutPlayback(new Rectangle(x, list.Bottom + pagerHeight, innerWidth, playerHeight));
-        LayoutGlow(x, right);
-        LayoutAccount(x, y, innerWidth);
-        dragPosition = null;
-        Scroll(0);
-        KeepSelectionVisible();
-        ScrollQueue(0);
-    }
-
-    private void LayoutGlow(int x, int right)
-    {
-        int panelWidth = Math.Min(472, right - x);
-        int left = Math.Clamp(glowToggle.Right - panelWidth, x, right - panelWidth);
-        glowPanel = new Rectangle(left, glowToggle.Bottom + 8, panelWidth, 186);
-        glowDone = new Rectangle(glowPanel.Right - 83, glowPanel.Y + 9, 68, 44);
-        glowExample = new Rectangle(left + 16, glowPanel.Y + 58, panelWidth - 32, 54);
-        for (int i = 0; i < glowChoices.Length; i++)
-        {
-            int start = glowExample.X + i * glowExample.Width / glowChoices.Length;
-            int end = glowExample.X + (i + 1) * glowExample.Width / glowChoices.Length;
-            glowChoices[i] = new Rectangle(start, glowPanel.Y + 125, end - start - 3, 44);
-        }
+        const int headingHeight = 23;
+        int pagerHeight = Math.Clamp(area.Height / 5, 18, 36);
+        int rowSpace = Math.Max(1, area.Height - headingHeight - pagerHeight - 4);
+        int rowHeight = Math.Min(43, rowSpace);
+        int capacity = Math.Clamp(rowSpace / rowHeight, 1, 8);
+        var heading = new Rectangle(area.X, area.Y, area.Width, headingHeight);
+        var rows = new Rectangle(area.X, heading.Bottom, area.Width, rowHeight * capacity);
+        int buttonWidth = Math.Min(82, area.Width / 3);
+        int pagerY = Math.Max(rows.Bottom + 4, area.Bottom - pagerHeight);
+        var previous = new Rectangle(area.X, pagerY, buttonWidth, pagerHeight);
+        var next = new Rectangle(area.Right - buttonWidth, pagerY, buttonWidth, pagerHeight);
+        return new TrackTable(heading, rows, previous, next, rowHeight, capacity);
     }
 
     private void RefreshLibrary()
@@ -506,15 +503,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         }
     }
 
-    private void UseLibraryAction()
-    {
-        if (view == LibraryView.Search)
-            Search();
-        else if (view == LibraryView.PlaylistTracks)
-            ShowAccountPlaylists();
-    }
-
-    private void Scroll(int amount) => firstRow = Math.Clamp(firstRow + amount, 0, Math.Max(0, entries.Length - visibleRows));
+    private void Scroll(int amount) => firstRow = Math.Clamp(firstRow + amount, 0, Math.Max(0, entries.Length - libraryTable.Capacity));
 
     private void MoveSelection(int amount)
     {
@@ -529,26 +518,19 @@ internal sealed partial class PlayerMenu : IClickableMenu
     {
         if (selectedRow < firstRow)
             Scroll(selectedRow - firstRow);
-        else if (selectedRow >= firstRow + visibleRows)
-            Scroll(selectedRow - firstRow - visibleRows + 1);
+        else if (selectedRow >= firstRow + libraryTable.Capacity)
+            Scroll(selectedRow - firstRow - libraryTable.Capacity + 1);
     }
 
     private void Toggle()
     {
         if (playback.Song is not null)
             playback.TogglePause();
-        else if (SelectedEntry?.Song is { CanPlay: true } song)
+        else if (IsLibraryPage && !accountOpen && SelectedEntry?.Song is { CanPlay: true } song)
             PlaySong(song);
     }
 
-    private void ToggleGlow()
-    {
-        ReleaseSearchFocus();
-        dragPosition = null;
-        glowOpen = !glowOpen;
-    }
-
-    private LibraryEntry? SelectedEntry => selectedRow >= 0 ? entries[selectedRow] : null;
+    private LibraryEntry? SelectedEntry => selectedRow >= 0 && selectedRow < entries.Length ? entries[selectedRow] : null;
 
     private void UseSelected()
     {
@@ -559,7 +541,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
             OpenPlaylist(playlist);
     }
 
-    private void PlaySong(NeteaseSong song)
+    private void PlaySong(MusicSong song)
     {
         if (song.CanPlay)
         {
@@ -584,7 +566,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         playback.PlayPlaylist(PlaylistSongs());
     }
 
-    private IEnumerable<NeteaseSong> PlaylistSongs() => entries.Select(entry => entry.Song).OfType<NeteaseSong>();
+    private IEnumerable<MusicSong> PlaylistSongs() => entries.Select(entry => entry.Song).OfType<MusicSong>();
 
     private void ShowSearch()
     {
@@ -593,7 +575,6 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
         CancelRequest();
         view = LibraryView.Search;
-        Layout();
         openedPlaylist = null;
         if (searchResult is { } result)
             ShowResult(result);
@@ -608,8 +589,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
         CancelRequest();
         view = LibraryView.AccountPlaylists;
-        Layout();
-        NeteasePlaylist? previous = openedPlaylist;
+        MusicPlaylist? previous = openedPlaylist;
         openedPlaylist = null;
         if (importedPlaylists is null)
             ImportPlaylists();
@@ -629,19 +609,18 @@ internal sealed partial class PlayerMenu : IClickableMenu
         importedPlaylists = null;
         StartRequest(async token =>
         {
-            NeteasePlaylist[] playlists = await catalog.GetAccountPlaylistsAsync(token).ConfigureAwait(false);
+            MusicPlaylist[] playlists = await catalog.GetAccountPlaylistsAsync(token).ConfigureAwait(false);
             return playlists.Select(playlist => new LibraryEntry(playlist.Name, Playlist: playlist)).ToArray();
         }, "playlists.importing");
     }
 
-    private void OpenPlaylist(NeteasePlaylist playlist)
+    private void OpenPlaylist(MusicPlaylist playlist)
     {
         view = LibraryView.PlaylistTracks;
         openedPlaylist = playlist;
-        Layout();
         StartRequest(async token =>
         {
-            NeteaseSong[] songs = await catalog.GetPlaylistSongsAsync(playlist, token).ConfigureAwait(false);
+            MusicSong[] songs = await catalog.GetPlaylistSongsAsync(playlist, token).ConfigureAwait(false);
             return SongEntries(songs);
         }, "playlists.loading-tracks");
     }
@@ -659,12 +638,12 @@ internal sealed partial class PlayerMenu : IClickableMenu
         searchResult = null;
         StartRequest(async token =>
         {
-            NeteaseSong[] songs = await catalog.SearchAsync(query, token).ConfigureAwait(false);
+            MusicSong[] songs = await catalog.SearchAsync(query, token).ConfigureAwait(false);
             return SongEntries(songs);
         }, "online.searching");
     }
 
-    private static LibraryEntry[] SongEntries(NeteaseSong[] songs) =>
+    private static LibraryEntry[] SongEntries(MusicSong[] songs) =>
         songs.Select(song => new LibraryEntry(song.Label, Song: song)).ToArray();
 
     private void ShowResult(LibraryResult result)
@@ -705,7 +684,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         {
             return new LibraryResult(await load(cancellationToken).ConfigureAwait(false));
         }
-        catch (NeteaseException error)
+        catch (MusicServiceException error)
         {
             return new LibraryResult(Array.Empty<LibraryEntry>(), error.MessageKey);
         }
@@ -715,7 +694,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         }
         catch (Exception error)
         {
-            warn($"Could not read NetEase library results ({error.GetType().Name}).");
+            warn($"Could not read music library results ({error.GetType().Name}).");
             return new LibraryResult(Array.Empty<LibraryEntry>(), "online.request-error");
         }
     }
@@ -735,8 +714,6 @@ internal sealed partial class PlayerMenu : IClickableMenu
             Game1.keyboardDispatcher.Subscriber = null;
     }
 
-    private Rectangle GetRow(int index) => new(list.X, list.Y + index * RowHeight, list.Width, RowHeight - 4);
-
     private double FractionAt(int x) => Math.Clamp((double)(x - progress.X - 8) / Math.Max(1, progress.Width - 16), 0, 1);
 
     private void DrawButton(SpriteBatch b, Rectangle rect, string label, bool enabled, bool primary = false)
@@ -746,13 +723,6 @@ internal sealed partial class PlayerMenu : IClickableMenu
         FillRounded(b, rect, fill, 8);
         DrawLabel(b, label, new Rectangle(rect.X + 4, rect.Y, rect.Width - 8, rect.Height),
             primary && enabled ? Color.White : enabled ? Ink : MutedInk, 0.90f, centered: true);
-    }
-
-    private void DrawTab(SpriteBatch b, Rectangle rect, string label, bool active)
-    {
-        if (active || rect.Contains(hover))
-            FillRounded(b, rect, active ? PlayingBackground : HoverBackground, 8);
-        DrawLabel(b, label, rect, active ? AccentHover : Ink, 0.95f, centered: true);
     }
 
     private void DrawLabel(SpriteBatch b, string source, Rectangle rect, Color color, float scale = 1, bool centered = false)
@@ -777,6 +747,13 @@ internal sealed partial class PlayerMenu : IClickableMenu
             b.Draw(Game1.staminaRect, area, color);
     }
 
+    private static void DrawStroke(SpriteBatch b, Vector2 from, Vector2 to, Color color)
+    {
+        Vector2 delta = to - from;
+        b.Draw(Game1.staminaRect, from, new Rectangle(0, 0, 1, 1), color,
+            MathF.Atan2(delta.Y, delta.X), new Vector2(0, 0.5f), new Vector2(delta.Length(), 2), SpriteEffects.None, 0);
+    }
+
     private static string FormatTime(long milliseconds)
     {
         long seconds = milliseconds / 1000;
@@ -785,7 +762,22 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     private string T(string key) => translations.Get(key).ToString();
 
+    private enum PlayerPage { Home, Search, Playlists, Glow, Particles }
     private enum LibraryView { Search, AccountPlaylists, PlaylistTracks }
-    private sealed record LibraryEntry(string Label, NeteaseSong? Song = null, NeteasePlaylist? Playlist = null);
+    private sealed record LibraryEntry(string Label, MusicSong? Song = null, MusicPlaylist? Playlist = null);
     private sealed record LibraryResult(LibraryEntry[] Entries, string? Error = null);
+
+    private readonly record struct TrackTable(Rectangle Header, Rectangle Rows, Rectangle Previous, Rectangle Next,
+        int RowHeight, int Capacity)
+    {
+        public Rectangle Row(int index) => new(Rows.X, Rows.Y + index * RowHeight, Rows.Width, RowHeight - 1);
+
+        public int? HitRow(int x, int y)
+        {
+            if (!Rows.Contains(x, y))
+                return null;
+            int index = (y - Rows.Y) / RowHeight;
+            return Row(index).Contains(x, y) ? index : null;
+        }
+    }
 }

@@ -6,35 +6,65 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu
 {
-    private static readonly Color PlayerSurface = new(252, 239, 244);
     private Rectangle nowPlaying;
+    private Rectangle playingBadge;
+    private Rectangle playingTitle;
+    private Rectangle playingDetail;
     private Rectangle progress;
+    private Rectangle elapsedTime;
+    private Rectangle totalTime;
     private Rectangle modeButton;
     private Rectangle previousTrack;
     private Rectangle playPause;
     private Rectangle nextTrack;
     private Rectangle queueButton;
+    private Rectangle queuePanel;
+    private Rectangle queueTitle;
+    private Rectangle queueClose;
+    private TrackTable queueTable;
     private bool queueOpen;
     private int queueFirstRow;
     private int queueSelection;
 
     private bool CanToggle => playback.Status != PlaybackStatus.Opening &&
-        (playback.Song is not null || SelectedEntry?.Song is { CanPlay: true });
+        (playback.Song is not null || IsLibraryPage && !accountOpen && SelectedEntry?.Song is { CanPlay: true });
 
     private void LayoutPlayback(Rectangle area)
     {
         nowPlaying = area;
-        bool compact = area.Height < 160;
-        int timeWidth = Math.Min(58, area.Width / 5);
-        progress = new Rectangle(area.X + timeWidth, area.Y + (compact ? 45 : 55), area.Width - timeWidth * 2, 26);
-
-        int slot = Math.Min(90, (area.Width - 12) / 5);
-        int rowY = area.Y + (compact ? 75 : 88);
-        playPause = new Rectangle(area.Center.X - slot / 2, rowY, slot, 69);
+        bool compact = area.Height > 92;
+        int slot = Math.Min(48, (area.Width - 16) / 4);
+        int rowY = area.Y + (compact ? 36 : 8);
+        playPause = new Rectangle(area.Center.X - slot / 2, rowY, slot, compact ? 42 : 46);
         previousTrack = new Rectangle(playPause.X - slot, rowY, slot, playPause.Height);
         modeButton = new Rectangle(previousTrack.X - slot, rowY, slot, playPause.Height);
         nextTrack = new Rectangle(playPause.Right, rowY, slot, playPause.Height);
-        queueButton = new Rectangle(nextTrack.Right, rowY, slot, playPause.Height);
+
+        int progressGroup = compact ? area.Width - 16 : Math.Min(454, area.Width * 48 / 100);
+        int clockWidth = Math.Min(49, progressGroup / 5);
+        int groupX = area.Center.X - progressGroup / 2;
+        elapsedTime = new Rectangle(groupX, playPause.Bottom + 1, clockWidth, 25);
+        progress = new Rectangle(elapsedTime.Right, elapsedTime.Y, progressGroup - clockWidth * 2, elapsedTime.Height);
+        totalTime = new Rectangle(progress.Right, elapsedTime.Y, clockWidth, elapsedTime.Height);
+
+        int queueWidth = Math.Min(112, area.Width / 4);
+        queueButton = new Rectangle(area.Right - queueWidth - 10, compact ? area.Y + 2 : area.Center.Y - 20, queueWidth, compact ? 34 : 40);
+        int badgeSize = compact ? 30 : 40;
+        int badgeY = compact ? area.Y + 5 : area.Center.Y - badgeSize / 2;
+        playingBadge = new Rectangle(area.X + (compact ? 10 : 18), badgeY, badgeSize, badgeSize);
+        int labelX = playingBadge.Right + 10;
+        int labelRight = compact ? queueButton.X - 8 : Math.Min(groupX - 8, modeButton.X - 8);
+        playingTitle = new Rectangle(labelX, badgeY - (compact ? 2 : 3), labelRight - labelX, compact ? 20 : 24);
+        playingDetail = new Rectangle(labelX, playingTitle.Bottom, playingTitle.Width, compact ? 17 : 22);
+
+        int popoverWidth = Math.Min(440, Math.Max(1, main.Width - 20));
+        int popoverTop = Math.Max(main.Top + 6, close.Bottom + 4);
+        int popoverHeight = Math.Min(330, Math.Max(1, area.Y - popoverTop - 7));
+        queuePanel = new Rectangle(main.Right - popoverWidth - 10, area.Y - popoverHeight - 7, popoverWidth, popoverHeight);
+        queueClose = new Rectangle(queuePanel.Right - 42, queuePanel.Y + 7, 34, 34);
+        queueTitle = new Rectangle(queuePanel.X + 12, queueClose.Y, queueClose.X - queuePanel.X - 20, queueClose.Height);
+        queueTable = LayoutTable(new Rectangle(queueTitle.X, queueTitle.Bottom + 5, queuePanel.Width - 24,
+            queuePanel.Bottom - queueTitle.Bottom - 15));
     }
 
     private bool ClickPlayback(int x, int y)
@@ -62,16 +92,18 @@ internal sealed partial class PlayerMenu
 
     private void DrawPlayback(SpriteBatch b)
     {
-        FillRounded(b, nowPlaying, PlayerSurface, 14);
-        bool compact = nowPlaying.Height < 160;
-        var heading = new Rectangle(nowPlaying.X + 14, nowPlaying.Y + (compact ? 3 : 7), nowPlaying.Width - 28, 25);
-        DrawLabel(b, playback.Song?.Title ?? T("menu.choose"), heading, Ink, 1.06f, centered: true);
+        Fill(b, new Rectangle(nowPlaying.X, nowPlaying.Y, nowPlaying.Width, 1), Line);
+        FillRounded(b, playingBadge, PlayingBackground, 10);
+        DrawMenuIcon(b, MenuIcon.Disc, playingBadge.Center, AccentHover);
+        DrawLabel(b, playback.Song?.Title ?? T("menu.choose"), playingTitle, Ink, 0.96f);
         if (playback.Song is { } song)
         {
             var details = new List<string>(3);
             if (song.Artist.Length > 0)
                 details.Add(song.Artist);
-            if (playback.Status is not (PlaybackStatus.Idle or PlaybackStatus.Playing))
+            if (playback.NoticeKey is { } key)
+                details.Insert(0, T(key));
+            else if (playback.Status is not (PlaybackStatus.Idle or PlaybackStatus.Playing))
                 details.Add(T($"status.{playback.Status.ToString().ToLowerInvariant()}"));
             if (playback.QueueCount > 0)
             {
@@ -81,8 +113,7 @@ internal sealed partial class PlayerMenu
                     total = playback.QueueCount
                 }).ToString());
             }
-            DrawLabel(b, string.Join("  ·  ", details), new Rectangle(heading.X, heading.Bottom, heading.Width, 18),
-                MutedInk, 0.80f, centered: true);
+            DrawLabel(b, string.Join("  ·  ", details), playingDetail, MutedInk, 0.75f);
         }
 
         DrawProgress(b);
@@ -98,7 +129,13 @@ internal sealed partial class PlayerMenu
         string playLabel = playing ? "menu.pause" : playback.Status == PlaybackStatus.Paused ? "menu.resume" : "menu.play";
         DrawControl(b, playPause, playing ? TransportIcon.Pause : TransportIcon.Play, playLabel, CanToggle, primary: true);
         DrawControl(b, nextTrack, TransportIcon.Next, "playback.next", playback.CanChangeTrack);
-        DrawControl(b, queueButton, TransportIcon.Queue, "playback.queue", playback.QueueCount > 0, selected: queueOpen);
+        bool queueEnabled = playback.QueueCount > 0;
+        if (queueOpen || queueEnabled && queueButton.Contains(hover))
+            FillRounded(b, queueButton, PlayingBackground, 8);
+        Color queueColor = queueOpen ? AccentHover : queueEnabled ? MutedInk : MutedInk * 0.55f;
+        DrawTransportIcon(b, TransportIcon.Queue, new Point(queueButton.X + 19, queueButton.Center.Y), queueColor);
+        DrawLabel(b, T("playback.queue"), new Rectangle(queueButton.X + 33, queueButton.Y, queueButton.Width - 37, queueButton.Height),
+            queueColor, 0.86f);
     }
 
     private void DrawProgress(SpriteBatch b)
@@ -109,7 +146,7 @@ internal sealed partial class PlayerMenu
         int barX = progress.X + 8;
         int centerY = progress.Center.Y;
         int fillWidth = (int)Math.Round(fraction * barWidth);
-        FillRounded(b, new Rectangle(barX, centerY - 2, barWidth, 4), Line, 2);
+        FillRounded(b, new Rectangle(barX, centerY - 2, barWidth, 4), RowLine, 2);
         FillRounded(b, new Rectangle(barX, centerY - 2, fillWidth, 4), Accent, 2);
         if (playback.CanSeek)
         {
@@ -118,40 +155,39 @@ internal sealed partial class PlayerMenu
         }
 
         long position = dragPosition.HasValue ? (long)(duration * fraction) : playback.PositionMs;
-        DrawLabel(b, FormatTime(position), new Rectangle(nowPlaying.X, progress.Y, progress.X - nowPlaying.X, progress.Height),
-            MutedInk, 0.76f, centered: true);
-        DrawLabel(b, duration > 0 ? FormatTime(duration) : "--:--",
-            new Rectangle(progress.Right, progress.Y, nowPlaying.Right - progress.Right, progress.Height),
-            MutedInk, 0.76f, centered: true);
+        DrawLabel(b, FormatTime(position), elapsedTime, MutedInk, 0.76f, centered: true);
+        DrawLabel(b, duration > 0 ? FormatTime(duration) : "--:--", totalTime, MutedInk, 0.76f, centered: true);
     }
 
     private void DrawControl(SpriteBatch b, Rectangle bounds, TransportIcon icon, string label, bool enabled,
         bool selected = false, bool primary = false)
     {
         bool hovered = enabled && bounds.Contains(hover);
-        int size = Math.Min(bounds.Width, primary ? 50 : 39);
-        var shape = new Rectangle(bounds.Center.X - size / 2, bounds.Y + 25 - size / 2, size, size);
+        int size = Math.Min(bounds.Width, primary ? 40 : 34);
+        var shape = new Rectangle(bounds.Center.X - size / 2, bounds.Center.Y - size / 2, size, size);
         if (primary)
             FillRounded(b, shape, enabled ? (hovered ? AccentHover : Accent) : Line, size / 2);
-        else if (selected || hovered)
-            FillRounded(b, shape, hovered ? HoverBackground : PlayingBackground, 10);
+        else if (hovered)
+            FillRounded(b, shape, PlayingBackground, 8);
 
         Color ink = enabled ? primary ? Color.White : selected ? AccentHover : Ink : MutedInk * 0.55f;
-        DrawTransportIcon(b, icon, new Point(bounds.Center.X, bounds.Y + 25), ink);
-        DrawLabel(b, T(label), new Rectangle(bounds.X + 1, bounds.Y + 51, bounds.Width - 2, 17),
-            selected ? AccentHover : MutedInk, 0.74f, centered: true);
+        DrawTransportIcon(b, icon, bounds.Center, ink);
+        if (hovered)
+        {
+            int tipWidth = Math.Min(124, panel.Width - 12);
+            int x = Math.Clamp(bounds.Center.X - tipWidth / 2, panel.X + 6, panel.Right - tipWidth - 6);
+            var tip = new Rectangle(x, nowPlaying.Y - 34, tipWidth, 28);
+            FillRounded(b, tip, Ink, 6);
+            DrawLabel(b, T(label), tip, Color.White, 0.79f, centered: true);
+        }
     }
 
     private static void DrawTransportIcon(SpriteBatch b, TransportIcon icon, Point center, Color ink)
     {
         int x = center.X;
         int y = center.Y;
-        void Stroke(int x1, int y1, int x2, int y2)
-        {
-            Vector2 delta = new(x2 - x1, y2 - y1);
-            b.Draw(Game1.staminaRect, new Vector2(x + x1, y + y1), new Rectangle(0, 0, 1, 1), ink,
-                MathF.Atan2(delta.Y, delta.X), new Vector2(0, 0.5f), new Vector2(delta.Length(), 2), SpriteEffects.None, 0);
-        }
+        void Stroke(int x1, int y1, int x2, int y2) =>
+            DrawStroke(b, new Vector2(x + x1, y + y1), new Vector2(x + x2, y + y2), ink);
 
         void Arrow(int tipX, int tipY, int direction)
         {
@@ -244,13 +280,16 @@ internal sealed partial class PlayerMenu
             return;
         queueOpen = !queueOpen;
         if (queueOpen)
+        {
+            CloseAccountPanel();
             FocusCurrentQueueTrack();
+        }
     }
 
     private void FocusCurrentQueueTrack()
     {
         queueSelection = playback.QueueIndex;
-        queueFirstRow = Math.Clamp(queueSelection - visibleRows / 2, 0, Math.Max(0, playback.QueueCount - visibleRows));
+        queueFirstRow = Math.Clamp(queueSelection - queueTable.Capacity / 2, 0, Math.Max(0, playback.QueueCount - queueTable.Capacity));
     }
 
     private void SelectQueuedSong(int index)
@@ -264,7 +303,7 @@ internal sealed partial class PlayerMenu
     }
 
     private void ScrollQueue(int amount) => queueFirstRow = Math.Clamp(queueFirstRow + amount, 0,
-        Math.Max(0, playback.QueueCount - visibleRows));
+        Math.Max(0, playback.QueueCount - queueTable.Capacity));
 
     private void MoveQueueSelection(int amount)
     {
@@ -273,53 +312,54 @@ internal sealed partial class PlayerMenu
         queueSelection = Math.Clamp(queueSelection + amount, 0, playback.QueueCount - 1);
         if (queueSelection < queueFirstRow)
             ScrollQueue(queueSelection - queueFirstRow);
-        else if (queueSelection >= queueFirstRow + visibleRows)
-            ScrollQueue(queueSelection - queueFirstRow - visibleRows + 1);
+        else if (queueSelection >= queueFirstRow + queueTable.Capacity)
+            ScrollQueue(queueSelection - queueFirstRow - queueTable.Capacity + 1);
     }
 
     private void ClickQueue(int x, int y)
     {
-        if (refresh.Contains(x, y))
+        if (queueClose.Contains(x, y))
             queueOpen = false;
-        else if (playback.QueueCount > visibleRows && previousPage.Contains(x, y))
-            ScrollQueue(-visibleRows);
-        else if (playback.QueueCount > visibleRows && nextPage.Contains(x, y))
-            ScrollQueue(visibleRows);
-        else if (list.Contains(x, y))
-        {
-            int row = (y - list.Y) / RowHeight;
-            if (GetRow(row).Contains(x, y))
-                SelectQueuedSong(queueFirstRow + row);
-        }
+        else if (playback.QueueCount > queueTable.Capacity && queueTable.Previous.Contains(x, y))
+            ScrollQueue(-queueTable.Capacity);
+        else if (playback.QueueCount > queueTable.Capacity && queueTable.Next.Contains(x, y))
+            ScrollQueue(queueTable.Capacity);
+        else if (queueTable.HitRow(x, y) is int row)
+            SelectQueuedSong(queueFirstRow + row);
     }
 
     private void DrawQueue(SpriteBatch b)
     {
-        DrawTab(b, playlistTab, T("playlists.account-tab"), false);
-        DrawTab(b, searchTab, T("playlists.search-tab"), false);
-        DrawButton(b, refresh, T("playlists.back"), true);
+        var shadow = new Rectangle(queuePanel.X - 1, queuePanel.Y + 4, queuePanel.Width + 2, queuePanel.Height);
+        FillRounded(b, shadow, Ink * 0.18f, 12);
+        FillRounded(b, queuePanel, Line, 12);
+        Rectangle inside = queuePanel;
+        inside.Inflate(-1, -1);
+        FillRounded(b, inside, Surface, 11);
+        if (queueClose.Contains(hover))
+            FillRounded(b, queueClose, PlayingBackground, 7);
+        DrawMenuIcon(b, MenuIcon.Close, queueClose.Center, MutedInk);
         string heading = translations.Get("playback.queue-title", new { count = playback.QueueCount }).ToString();
-        DrawLabel(b, heading, new Rectangle(list.X, libraryHeading.Y, list.Width, libraryHeading.Height), Ink, 1.04f);
-        if (playback.NoticeKey is { } key)
-            DrawLabel(b, T(key), libraryStatus, MutedInk, 0.85f);
+        DrawLabel(b, heading, queueTitle, Ink, 1.04f);
+        DrawTableHeader(b, queueTable.Header, songs: true);
 
-        int last = Math.Min(queueFirstRow + visibleRows, playback.QueueCount);
+        int last = Math.Min(queueFirstRow + queueTable.Capacity, playback.QueueCount);
         for (int index = queueFirstRow; index < last; index++)
         {
-            NeteaseSong song = playback.QueuedSong(index);
-            DrawEntry(b, new LibraryEntry(song.Label, Song: song), GetRow(index - queueFirstRow), selected: index == queueSelection);
+            MusicSong song = playback.QueuedSong(index);
+            DrawEntry(b, new LibraryEntry(song.Label, Song: song), queueTable.Row(index - queueFirstRow), selected: index == queueSelection);
         }
-        DrawPagination(b, queueFirstRow, last, playback.QueueCount);
+        DrawPagination(b, queueTable, queueFirstRow, last, playback.QueueCount);
     }
 
-    private void DrawPagination(SpriteBatch b, int start, int end, int total)
+    private void DrawPagination(SpriteBatch b, TrackTable table, int start, int end, int total)
     {
-        if (total <= visibleRows)
+        if (total <= table.Capacity)
             return;
-        DrawButton(b, previousPage, T("menu.previous"), start > 0);
-        DrawButton(b, nextPage, T("menu.next"), end < total);
-        var caption = new Rectangle(previousPage.Right + 4, previousPage.Y,
-            nextPage.Left - previousPage.Right - 8, previousPage.Height);
+        DrawButton(b, table.Previous, T("menu.previous"), start > 0);
+        DrawButton(b, table.Next, T("menu.next"), end < total);
+        var caption = new Rectangle(table.Previous.Right + 4, table.Previous.Y,
+            table.Next.Left - table.Previous.Right - 8, table.Previous.Height);
         DrawLabel(b, $"{start + 1}-{end} / {total}", caption, MutedInk, 0.85f, centered: true);
     }
 
