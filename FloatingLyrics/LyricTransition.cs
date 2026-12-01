@@ -6,7 +6,8 @@ internal readonly record struct LyricAppearance(LyricCue Cue, long Id);
 
 internal sealed class LyricTransition
 {
-    private const float AppearMs = 255;
+    private const int AppearMs = 255;
+    private const int CinematicDissolveLeadMs = 400;
     public const float DissolveMs = 3_200;
     private const int MaxTails = 9;
     private readonly List<Dissolve> dissolving = new(MaxTails);
@@ -20,6 +21,7 @@ internal sealed class LyricTransition
     }
 
     public LyricAppearance? Active { get; private set; }
+    public Dissolve? CinematicDissolve { get; private set; }
     public IReadOnlyList<Dissolve> Dissolving => dissolving;
     public float Opacity => Ease(timeVisible / AppearMs);
 
@@ -31,6 +33,7 @@ internal sealed class LyricTransition
                 Active = Appear(cue);
             timeVisible = AppearMs;
             dissolving.Clear();
+            CancelCinematicDissolve();
             return;
         }
 
@@ -41,9 +44,10 @@ internal sealed class LyricTransition
         {
             if (dissolving.Count == MaxTails)
                 dissolving.RemoveAt(0);
-            dissolving.Add(new Dissolve(outgoing, Opacity, getParticleSeason()));
+            dissolving.Add(CinematicDissolve ?? new Dissolve(outgoing, Opacity, getParticleSeason()));
         }
 
+        CancelCinematicDissolve();
         Active = Appear(cue);
         timeVisible = 0;
     }
@@ -51,10 +55,33 @@ internal sealed class LyricTransition
     private LyricAppearance? Appear(LyricCue? cue) =>
         cue is { } value ? new LyricAppearance(value, nextId++) : null;
 
+    public void UpdateCinematicDissolve(long positionMs, long endMs)
+    {
+        if (Active is not { } appearance || Opacity <= 0)
+            return;
+
+        long visibleMs = endMs - Math.Max(0, appearance.Cue.StartMs);
+        // Give short lines time to appear before their fade begins.
+        long leadMs = Math.Min(CinematicDissolveLeadMs, Math.Min(visibleMs / 3, visibleMs - AppearMs));
+        long remainingMs = endMs - positionMs;
+        if (leadMs <= 0 || remainingMs > leadMs || remainingMs <= 0)
+        {
+            CancelCinematicDissolve();
+            return;
+        }
+
+        CinematicDissolve ??= new Dissolve(appearance, Opacity, getParticleSeason());
+        CinematicDissolve.AgeMs = leadMs - remainingMs;
+    }
+
+    public void CancelCinematicDissolve() => CinematicDissolve = null;
+
     public void Advance(double elapsedMs)
     {
         float elapsed = (float)Math.Max(0, elapsedMs);
         timeVisible = Math.Min(AppearMs, timeVisible + elapsed);
+        if (CinematicDissolve is { } earlyDissolve)
+            earlyDissolve.AgeMs += elapsed;
         for (int i = dissolving.Count - 1; i >= 0; i--)
         {
             Dissolve tail = dissolving[i];

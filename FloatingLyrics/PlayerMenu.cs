@@ -16,6 +16,9 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private readonly ITranslationHelper translations;
     private readonly ModConfig config;
     private readonly Action<int> saveGlow;
+    private readonly bool cinematicActive;
+    private readonly Action toggleCinematicMode;
+    private readonly Action<bool> saveCinematicEntry;
     private readonly Action<string> warn;
     private readonly TextBox searchBox;
 
@@ -34,6 +37,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private int selectedRow = -1;
     private double? dragPosition;
     private bool hasPlayableTracks;
+    private bool cinematicEntryFocused;
 
     private Rectangle searchField;
     private Rectangle searchAction;
@@ -44,10 +48,12 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private TrackTable libraryTable;
 
     private bool IsLibraryPage => page is PlayerPage.Search or PlayerPage.Playlists;
+    public bool IsCinematicPage => SignedIn && page == PlayerPage.Cinematic && !choosingProvider && !accountOpen && !queueOpen;
 
     public PlayerMenu(MusicPlayback playback, LyricRenderer renderer, GameText text, ITranslationHelper translations, MusicService netEase,
         MusicService qqMusic, ModConfig config, Action<MusicProvider> saveProvider, Action<int> saveGlow,
-        Action<LyricParticleStyle> saveParticleStyle, Action<string> warn)
+        Action<LyricParticleStyle> saveParticleStyle, bool cinematicActive, Action toggleCinematicMode,
+        Action<bool> saveCinematicEntry, Action<string> warn)
     {
         this.playback = playback;
         this.renderer = renderer;
@@ -59,6 +65,9 @@ internal sealed partial class PlayerMenu : IClickableMenu
         this.saveProvider = saveProvider;
         this.saveGlow = saveGlow;
         this.saveParticleStyle = saveParticleStyle;
+        this.cinematicActive = cinematicActive;
+        this.toggleCinematicMode = toggleCinematicMode;
+        this.saveCinematicEntry = saveCinematicEntry;
         this.warn = warn;
 
         searchBox = new TextBox(Game1.content.Load<Texture2D>("LooseSprites/textBox"), null, Game1.smallFont, Ink)
@@ -123,6 +132,11 @@ internal sealed partial class PlayerMenu : IClickableMenu
             SelectPage(PlayerPage.Particles);
             return;
         }
+        if (cinematicTab.Contains(x, y))
+        {
+            SelectPage(PlayerPage.Cinematic);
+            return;
+        }
         if (!accountOpen && page == PlayerPage.Search && searchField.Contains(x, y) && (!queueOpen || !queuePanel.Contains(x, y)))
         {
             queueOpen = false;
@@ -145,6 +159,13 @@ internal sealed partial class PlayerMenu : IClickableMenu
             ClickGlow(x, y);
         else if (page == PlayerPage.Particles)
             ClickParticles(x, y);
+        else if (page == PlayerPage.Cinematic)
+        {
+            if (cinematicAction.Contains(x, y))
+                toggleCinematicMode();
+            else if (cinematicEntrySetting.Contains(x, y))
+                ToggleCinematicEntrySetting();
+        }
         else if (IsLibraryPage)
             ClickLibrary(x, y);
     }
@@ -238,6 +259,9 @@ internal sealed partial class PlayerMenu : IClickableMenu
             case Keys.Up when queueOpen: MoveQueueSelection(-1); break;
             case Keys.Down when queueOpen: MoveQueueSelection(1); break;
             case Keys.Enter when queueOpen: SelectQueuedSong(queueSelection); break;
+            case Keys.Tab when IsCinematicPage: cinematicEntryFocused = !cinematicEntryFocused; break;
+            case Keys.Enter when IsCinematicPage && cinematicEntryFocused: ToggleCinematicEntrySetting(); break;
+            case Keys.Enter when IsCinematicPage: toggleCinematicMode(); break;
             case Keys.Up when IsLibraryPage: MoveSelection(-1); break;
             case Keys.Down when IsLibraryPage: MoveSelection(1); break;
             case Keys.Enter when IsLibraryPage: UseSelected(); break;
@@ -263,7 +287,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
             CloseAccountPanel();
         queueOpen = false;
         dragPosition = null;
-        if (next is not (PlayerPage.Glow or PlayerPage.Particles))
+        cinematicEntryFocused = false;
+        if (next is not (PlayerPage.Glow or PlayerPage.Particles or PlayerPage.Cinematic))
             browsePage = next;
         if (next == PlayerPage.Search)
             ShowSearch();
@@ -275,6 +300,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
             EndParticlePreview();
         page = next;
     }
+
+    private void ToggleCinematicEntrySetting() => saveCinematicEntry(!config.AnimateCinematicEntry);
 
     public override void update(GameTime time)
     {
@@ -332,6 +359,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
                 DrawGlow(b);
             else if (page == PlayerPage.Particles)
                 DrawParticles(b);
+            else if (page == PlayerPage.Cinematic)
+                DrawCinematicPage(b);
             else
                 DrawHome(b);
             DrawPlayback(b);
@@ -762,7 +791,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     private string T(string key) => translations.Get(key).ToString();
 
-    private enum PlayerPage { Home, Search, Playlists, Glow, Particles }
+    private enum PlayerPage { Home, Search, Playlists, Glow, Particles, Cinematic }
     private enum LibraryView { Search, AccountPlaylists, PlaylistTracks }
     private sealed record LibraryEntry(string Label, MusicSong? Song = null, MusicPlaylist? Playlist = null);
     private sealed record LibraryResult(LibraryEntry[] Entries, string? Error = null);

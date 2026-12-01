@@ -13,6 +13,8 @@ internal sealed class LyricRenderer : IDisposable
     private const int HeightAboveFarmer = 92;
     private const int MaxWidth = 350;
     private const int MaxParticles = 16;
+    private const float CinematicAspectRatio = 2.39f;
+    private const int CinematicBarMinHeight = 80;
     private const int WeatherSheetX = 352;
     private const int SpringSheetY = 1184;
     private const int SummerSheetY = 1200;
@@ -28,6 +30,7 @@ internal sealed class LyricRenderer : IDisposable
     private readonly IGameContentHelper gameContent;
     private readonly Action<string> warn;
     private readonly Dictionary<LyricAppearance, Caption> captions = new();
+    private readonly Dictionary<LyricAppearance, LyricVisual> visuals = new();
     private readonly List<LyricAppearance> expired = new(4);
     private bool winterSpritesLoaded;
     private Texture2D? butterflySheet;
@@ -56,7 +59,11 @@ internal sealed class LyricRenderer : IDisposable
         foreach (LyricTransition.Dissolve tail in transition.Dissolving)
         {
             if (captions.TryGetValue(tail.Appearance, out Caption? caption) && ReferenceEquals(caption.Location, location))
-                DrawDissolve(batch, caption, caption.Motion.Position - viewportOrigin, tail, glowLevel);
+            {
+                visuals[tail.Appearance].DrawDissolve(this, batch, caption.Motion.Position - viewportOrigin,
+                    caption.Motion.Rotation, caption.Scale, caption.Motion.OnLeft ? -21 : 21,
+                    tail.ParticleSeason, tail.AgeMs, tail.Opacity, glowLevel, 1);
+            }
         }
         if (transition.Active is not { } appearance || transition.Opacity <= 0)
             return;
@@ -68,16 +75,77 @@ internal sealed class LyricRenderer : IDisposable
             if (anchor.X < 0 || anchor.X > viewport.Width || anchor.Y < 0 || anchor.Y > viewport.Height)
                 return;
 
-            LyricCue cue = appearance.Cue;
-            TextMask mask = TextRasterizer.RenderLyric(cue);
-            float scale = Math.Min(1, (LineWidth(viewport.Width) + 2 * TextMask.Padding) / (float)mask.Width);
-            var (center, rotation) = PositionCaption(anchor, mask.Width * scale, mask.Height * scale, viewport.Width, viewport.Height, cue.OnLeft);
+            Vector2 size = GetVisual(batch.GraphicsDevice, appearance).Size;
+            float scale = Math.Min(1, (LineWidth(viewport.Width) + 2 * TextMask.Padding) / size.X);
+            var (center, rotation) = PositionCaption(anchor, size.X * scale, size.Y * scale, viewport.Width, viewport.Height, appearance.Cue.OnLeft);
             var motion = new CaptionMotion(viewportOrigin + center, feet, rotation);
-            active = new Caption(location, motion, scale, new LyricVisual(batch.GraphicsDevice, mask, cue.StartMs));
+            active = new Caption(location, motion, scale);
             captions.Add(appearance, active);
         }
         if (ReferenceEquals(active.Location, location))
-            active.Visual.Draw(batch, active.Motion.Position - viewportOrigin, active.Motion.Rotation, transition.Opacity, glowLevel, active.Scale);
+            visuals[appearance].Draw(batch, active.Motion.Position - viewportOrigin, active.Motion.Rotation, transition.Opacity, glowLevel, active.Scale);
+    }
+
+    public void DrawCinematic(SpriteBatch batch, LyricTransition transition, int glowLevel, int screenHeight, float entryProgress)
+    {
+        Viewport view = batch.GraphicsDevice.Viewport;
+        if (view.Width < 64 || view.Height < 48)
+            return;
+
+        // The game can scale this render target before presenting it to the player.
+        float screenToTargetScale = screenHeight > 0 ? view.Height / (float)screenHeight : 1;
+        int letterboxHeight = (int)MathF.Round((view.Height - view.Width / CinematicAspectRatio) / 2);
+        int minimumBarHeight = Math.Clamp((int)MathF.Round(CinematicBarMinHeight * screenToTargetScale), 1, view.Height / 5);
+        int targetBarHeight = Math.Max(letterboxHeight, minimumBarHeight);
+        int barHeight = (int)MathF.Round(targetBarHeight * LyricTransition.Ease(entryProgress));
+        if (barHeight == 0)
+            return;
+
+        batch.Draw(Game1.staminaRect, new Rectangle(0, 0, view.Width, barHeight), Color.Black);
+        batch.Draw(Game1.staminaRect, new Rectangle(0, view.Height - barHeight, view.Width, barHeight), Color.Black);
+        if (entryProgress < 1)
+            return;
+
+        int bottomInset = Math.Max(1, Math.Min((int)MathF.Round(74 * screenToTargetScale), barHeight * 3 / 7));
+        var center = new Vector2(view.Width / 2, view.Height - bottomInset);
+        var available = new Vector2(Math.Max(1, view.Width - 2 * Margin * screenToTargetScale),
+            Math.Max(1, 2 * (bottomInset - 4 * screenToTargetScale)));
+        IReadOnlyList<LyricTransition.Dissolve> tails = transition.Dissolving;
+        for (int i = 0; i < tails.Count; i++)
+        {
+            LyricTransition.Dissolve tail = tails[i];
+            bool drawText = transition.Active is null && i == tails.Count - 1;
+            DrawCinematicDissolve(tail, drawText);
+        }
+        if (transition.CinematicDissolve is { } earlyDissolve)
+            DrawCinematicDissolve(earlyDissolve, drawText: true);
+        else if (transition.Active is { } appearance && transition.Opacity > 0)
+        {
+            LyricVisual visual = GetVisual(batch.GraphicsDevice, appearance);
+            visual.Draw(batch, center, 0, transition.Opacity, glowLevel, FitCinematicText(visual));
+        }
+
+        void DrawCinematicDissolve(LyricTransition.Dissolve tail, bool drawText)
+        {
+            LyricVisual visual = GetVisual(batch.GraphicsDevice, tail.Appearance);
+            visual.DrawDissolve(this, batch, center, 0, FitCinematicText(visual),
+                tail.Appearance.Cue.OnLeft ? -21 : 21, tail.ParticleSeason, tail.AgeMs, tail.Opacity, glowLevel,
+                effectScale: 1, drawText: drawText);
+        }
+
+        float FitCinematicText(LyricVisual visual) =>
+            Math.Min(screenToTargetScale, Math.Min(available.X / visual.Size.X, available.Y / visual.Size.Y));
+    }
+
+    private LyricVisual GetVisual(GraphicsDevice device, LyricAppearance appearance)
+    {
+        if (!visuals.TryGetValue(appearance, out LyricVisual? visual))
+        {
+            LyricCue cue = appearance.Cue;
+            visual = new LyricVisual(device, TextRasterizer.RenderLyric(cue), cue.StartMs);
+            visuals.Add(appearance, visual);
+        }
+        return visual;
     }
 
     public void Update(Farmer farmer, LyricTransition transition, double elapsedMs)
@@ -87,10 +155,7 @@ internal sealed class LyricRenderer : IDisposable
             if (ReferenceEquals(active.Location, Game1.currentLocation))
                 active.Motion.Advance(farmer.StandingPixel.ToVector2(), (float)elapsedMs);
             else
-            {
-                active.Visual.Dispose();
                 captions.Remove(appearance);
-            }
         }
         ReleaseExpired(transition);
     }
@@ -98,7 +163,7 @@ internal sealed class LyricRenderer : IDisposable
     private void ReleaseExpired(LyricTransition transition)
     {
         expired.Clear();
-        foreach (LyricAppearance appearance in captions.Keys)
+        foreach (LyricAppearance appearance in visuals.Keys)
         {
             bool active = appearance == transition.Active;
             foreach (LyricTransition.Dissolve tail in transition.Dissolving)
@@ -108,17 +173,21 @@ internal sealed class LyricRenderer : IDisposable
         }
         foreach (LyricAppearance appearance in expired)
         {
-            captions[appearance].Visual.Dispose();
+            visuals[appearance].Dispose();
+            visuals.Remove(appearance);
             captions.Remove(appearance);
         }
     }
 
     public void Clear()
     {
-        foreach (Caption caption in captions.Values)
-            caption.Visual.Dispose();
-        captions.Clear();
+        foreach (LyricVisual visual in visuals.Values)
+            visual.Dispose();
+        visuals.Clear();
+        ResetWorldPositions();
     }
+
+    public void ResetWorldPositions() => captions.Clear();
 
     public void Dispose() => Clear();
 
@@ -141,12 +210,6 @@ internal sealed class LyricRenderer : IDisposable
         float clampedX = Math.Clamp(x, Margin + halfWidth, Math.Max(Margin + halfWidth, viewWidth - Margin - halfWidth));
         float clampedY = Math.Clamp(y, Margin + halfHeight, Math.Max(Margin + halfHeight, viewHeight - Margin - halfHeight));
         return (new Vector2(MathF.Round(clampedX), MathF.Round(clampedY)), onLeft ? -Tilt : Tilt);
-    }
-
-    private void DrawDissolve(SpriteBatch batch, Caption caption, Vector2 position, LyricTransition.Dissolve tail, int glowLevel)
-    {
-        caption.Visual.DrawDissolve(this, batch, position, caption.Motion.Rotation, caption.Scale,
-            caption.Motion.OnLeft ? -21 : 21, tail.ParticleSeason, tail.AgeMs, tail.Opacity, glowLevel, 1);
     }
 
     private void DrawParticles(SpriteBatch batch, Particle[] particles, Vector2 origin, Vector2 position,
@@ -305,6 +368,7 @@ internal sealed class LyricRenderer : IDisposable
     {
         private readonly LyricInk ink;
         private readonly Particle[] particles;
+        public Vector2 Size => ink.Origin * 2;
 
         public LyricVisual(GraphicsDevice device, TextMask mask, long seed)
         {
@@ -316,9 +380,10 @@ internal sealed class LyricRenderer : IDisposable
             ink.Draw(batch, position, angle, opacity, glow, scale);
 
         public void DrawDissolve(LyricRenderer renderer, SpriteBatch batch, Vector2 position, float angle, float scale,
-            float outward, Season season, float ageMs, float opacity, int glow, float effectScale)
+            float outward, Season season, float ageMs, float opacity, int glow, float effectScale, bool drawText = true)
         {
-            Draw(batch, position, angle, opacity * (1 - LyricTransition.Ease(ageMs / 570f)), glow, scale);
+            if (drawText)
+                Draw(batch, position, angle, opacity * (1 - LyricTransition.Ease(ageMs / 570f)), glow, scale);
             renderer.DrawParticles(batch, particles, ink.Origin, position, angle,
                 scale, outward, season, ageMs, opacity, effectScale);
         }
@@ -326,7 +391,7 @@ internal sealed class LyricRenderer : IDisposable
         public void Dispose() => ink.Dispose();
     }
 
-    private sealed record Caption(GameLocation Location, CaptionMotion Motion, float Scale, LyricVisual Visual);
+    private sealed record Caption(GameLocation Location, CaptionMotion Motion, float Scale);
     private readonly record struct Particle(Vector2 Origin, Vector2 Drift, float DelayMs, float Phase, float Scale, float Spin, float FrameMs);
 
     private sealed class CaptionMotion

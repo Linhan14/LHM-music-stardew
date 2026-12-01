@@ -11,6 +11,8 @@ internal sealed class ModConfig
     private int lyricGlow = 4;
 
     public SButton OpenMenuKey { get; set; } = SButton.F8;
+    public SButton CinematicModeKey { get; set; } = SButton.F9;
+    public bool AnimateCinematicEntry { get; set; } = true;
     public bool AnimateLyrics { get; set; } = true;
     public string MusicPlatform
     {
@@ -36,6 +38,7 @@ internal sealed class ModConfig
 
     internal LyricParticleStyle ParticleStyle { get; set; }
     internal MusicProvider Provider { get; set; }
+    internal bool HasCinematicShortcut => CinematicModeKey is not (SButton.None or SButton.F4) && CinematicModeKey != OpenMenuKey;
 
     internal Season ResolveParticleSeason(Season currentSeason) => ParticleStyle switch
     {

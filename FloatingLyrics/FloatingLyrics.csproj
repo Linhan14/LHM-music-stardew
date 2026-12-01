@@ -6,7 +6,7 @@
     <SelfContained>false</SelfContained>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.9.1</Version>
+    <Version>0.10.2</Version>
     <EnableModDeploy>false</EnableModDeploy>
     <BundleExtraAssemblies>System, ThirdParty</BundleExtraAssemblies>
     <ModZipPath>$(MSBuildProjectDirectory)\..\dist</ModZipPath>

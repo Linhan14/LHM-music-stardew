@@ -2,7 +2,7 @@
   "Name": "LHM music",
   "Author": "LHM",
   "Version": "%ProjectVersion%",
-  "Description": "Play NetEase Music or QQ Music with synchronized lyrics that appear around your farmer.",
+  "Description": "Play NetEase Music or QQ Music with synchronized lyrics around your farmer or cinematic subtitles.",
   "UniqueID": "LHM.FloatingLyrics",
   "EntryDll": "FloatingLyrics.dll",
   "MinimumApiVersion": "4.0.0",

@@ -64,7 +64,7 @@ internal sealed class LrcTimeline
         return new LrcTimeline(cues.ToArray());
     }
 
-    public LyricCue? At(long positionMs)
+    public LyricCue? At(long positionMs, out long? nextChangeMs)
     {
         int low = 0;
         int high = lines.Length;
@@ -77,6 +77,7 @@ internal sealed class LrcTimeline
                 high = middle;
         }
 
+        nextChangeMs = low < lines.Length ? lines[low].StartMs : null;
         return low == 0 || lines[low - 1].Text.Length == 0 ? null : lines[low - 1];
     }
 

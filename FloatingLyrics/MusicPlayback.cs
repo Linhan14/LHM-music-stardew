@@ -127,8 +127,10 @@ internal sealed class MusicPlayback : IDisposable
         }
     }
 
-    public void Update(double elapsedMs, int lyricWidth, bool preferJapanese)
+    public void Update(double elapsedMs, int lyricWidth, bool preferJapanese, bool cinematicMode)
     {
+        if (!cinematicMode)
+            Lyrics.CancelCinematicDissolve();
         Lyrics.Advance(elapsedMs);
         try
         {
@@ -181,7 +183,10 @@ internal sealed class MusicPlayback : IDisposable
             }
 
             PositionMs = audio.PositionMs;
-            Lyrics.SetLine(timeline.At(PositionMs), instant: snap || !animateLyrics);
+            LyricCue? cue = timeline.At(PositionMs, out long? nextChangeMs);
+            Lyrics.SetLine(cue, instant: snap || !animateLyrics);
+            if (cinematicMode && animateLyrics)
+                Lyrics.UpdateCinematicDissolve(PositionMs, Math.Min(nextChangeMs ?? DurationMs, DurationMs));
         }
         catch (Exception error)
         {
