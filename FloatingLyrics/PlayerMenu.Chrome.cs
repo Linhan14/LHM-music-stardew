@@ -23,18 +23,19 @@ internal sealed partial class PlayerMenu
     private Rectangle switchPlatform;
     private Rectangle searchTab;
     private Rectangle playlistTab;
-    private Rectangle glowTab;
-    private Rectangle particleTab;
-    private Rectangle cinematicTab;
+    private Rectangle settingsTab;
+    private Rectangle settingsButton;
     private Rectangle cinematicShortcut;
     private Rectangle cinematicAction;
     private Rectangle cinematicEntrySetting;
+    private Rectangle cutsceneLyricsSetting;
     private Rectangle close;
     private Rectangle main;
     private Rectangle pageTitle;
     private Rectangle pageBody;
     private bool stackedNavigation;
 
+    private bool ShowSidebar => !choosingProvider && SignedIn;
     private Palette Theme => choosingProvider ? SignInTheme : config.Provider == MusicProvider.QqMusic ? QqTheme : NetEaseTheme;
     private Color Accent => Theme.Accent;
     private Color AccentHover => Theme.Strong;
@@ -52,6 +53,8 @@ internal sealed partial class PlayerMenu
         yPositionOnScreen = (viewHeight - height) / 2;
         panel = new Rectangle(xPositionOnScreen, yPositionOnScreen, width, height);
         close = new Rectangle(panel.Right - 48, panel.Y + 8, 40, 40);
+        int buttonWidth = Math.Min(108, panel.Width / 4);
+        settingsButton = new Rectangle(close.X - buttonWidth - 4, close.Y, buttonWidth, close.Height);
 
         int footerHeight = width >= 600 ? 90 : 108;
         var footer = new Rectangle(panel.X + 1, panel.Bottom - footerHeight - 1, panel.Width - 2, footerHeight);
@@ -62,17 +65,13 @@ internal sealed partial class PlayerMenu
         int mainX = stackedNavigation ? panel.X + 1 : sidebar.Right;
         int mainY = stackedNavigation ? sidebar.Bottom : panel.Y + 1;
         main = new Rectangle(mainX, mainY, panel.Right - mainX - 1, footer.Y - mainY);
-        pageTitle = new Rectangle(main.X + pad, main.Y + 8,
-            main.Width - 2 * pad - (stackedNavigation ? 0 : 44), main.Height < 255 ? 36 : 44);
+        int titleRight = stackedNavigation ? main.Right - pad : close.X - 8;
+        pageTitle = new Rectangle(main.X + pad, main.Y + 8, titleRight - main.X - pad, main.Height < 255 ? 36 : 44);
         int bodyY = pageTitle.Bottom + (main.Height < 255 ? 5 : 10);
         pageBody = new Rectangle(main.X + pad, bodyY, Math.Max(1, main.Width - 2 * pad), Math.Max(1, main.Bottom - pad - bodyY));
 
         LayoutLibrary();
         LayoutSettings();
-        int cinematicRowHeight = Math.Clamp((pageBody.Height - 16) / 3, 20, 42);
-        cinematicShortcut = new Rectangle(pageBody.X, pageBody.Y, pageBody.Width, Math.Min(30, cinematicRowHeight));
-        cinematicAction = new Rectangle(pageBody.X, cinematicShortcut.Bottom + 8, Math.Min(192, pageBody.Width), cinematicRowHeight);
-        cinematicEntrySetting = new Rectangle(pageBody.X, cinematicAction.Bottom + 8, Math.Min(280, pageBody.Width), cinematicRowHeight);
         LayoutPlayback(footer);
         LayoutAccount();
         LayoutProviders();
@@ -88,31 +87,30 @@ internal sealed partial class PlayerMenu
         int top = panel.Y + 1;
         if (stackedNavigation)
         {
-            sidebar = new Rectangle(left, top, panel.Width - 2, 132);
+            sidebar = new Rectangle(left, top, panel.Width - 2, 92);
             int switchWidth = Math.Min(118, panel.Width / 3);
             switchPlatform = new Rectangle(close.X - switchWidth - 4, top + 7, switchWidth, 40);
             brand = new Rectangle(left + 10, switchPlatform.Y, switchPlatform.X - left - 14, 40);
-            int column = (sidebar.Width - 26) / 2;
+            int column = (sidebar.Width - 32) / 3;
             searchTab = new Rectangle(left + 10, top + 48, column, 38);
             playlistTab = new Rectangle(searchTab.Right + 6, searchTab.Y, column, 38);
-            int settingsColumn = (sidebar.Width - 32) / 3;
-            glowTab = new Rectangle(searchTab.X, searchTab.Bottom + 3, settingsColumn, 38);
-            particleTab = new Rectangle(glowTab.Right + 6, glowTab.Y, settingsColumn, 38);
-            cinematicTab = new Rectangle(particleTab.Right + 6, glowTab.Y, settingsColumn, 38);
+            settingsTab = new Rectangle(playlistTab.Right + 6, searchTab.Y, column, 38);
             return;
         }
 
         int railWidth = Math.Min(186, Math.Max(90, width / 4));
         sidebar = new Rectangle(left, top, railWidth, bottom - top);
         int navWidth = railWidth - 16;
-        brand = new Rectangle(left + 8, top + 8, navWidth, 42);
-        switchPlatform = new Rectangle(brand.X, bottom - 40, navWidth, 34);
-        int navHeight = Math.Clamp((switchPlatform.Y - brand.Bottom - 29) / 5, 20, 42);
-        searchTab = new Rectangle(brand.X, brand.Bottom + 9, navWidth, navHeight);
-        playlistTab = new Rectangle(brand.X, searchTab.Bottom + 3, navWidth, navHeight);
-        glowTab = new Rectangle(brand.X, playlistTab.Bottom + 3, navWidth, navHeight);
-        particleTab = new Rectangle(brand.X, glowTab.Bottom + 3, navWidth, navHeight);
-        cinematicTab = new Rectangle(brand.X, particleTab.Bottom + 3, navWidth, navHeight);
+        bool compact = sidebar.Height < 190;
+        brand = new Rectangle(left + 8, top + (compact ? 4 : 8), navWidth, compact ? 30 : 42);
+        switchPlatform = new Rectangle(brand.X, bottom - (compact ? 34 : 40), navWidth, compact ? 30 : 34);
+        int gap = compact ? 1 : 3;
+        int firstY = brand.Bottom + (compact ? 3 : 9);
+        int navHeight = Math.Clamp((switchPlatform.Y - firstY - 2 * gap - 4) / 3, 1, 42);
+        Rectangle Row(int index) => new(brand.X, firstY + index * (navHeight + gap), navWidth, navHeight);
+        searchTab = Row(0);
+        playlistTab = Row(1);
+        settingsTab = Row(2);
     }
 
     private void DrawFrame(SpriteBatch b)
@@ -123,7 +121,7 @@ internal sealed partial class PlayerMenu
         FillRounded(b, panel, Line, 18);
         Rectangle interior = panel;
         interior.Inflate(-1, -1);
-        FillRounded(b, interior, choosingProvider ? Theme.Rail : Surface, 17);
+        FillRounded(b, interior, choosingProvider && page != PlayerPage.Settings ? Theme.Rail : Surface, 17);
     }
 
     private void DrawSidebar(SpriteBatch b)
@@ -147,9 +145,7 @@ internal sealed partial class PlayerMenu
         DrawBrand(b, brand, T(ProviderLabel(config.Provider)), ProviderIcon(config.Provider), interactive: true, selected: accountOpen);
         DrawNavigation(b, searchTab, T("playlists.search-tab"), MenuIcon.Search, active == PlayerPage.Search);
         DrawNavigation(b, playlistTab, T("nav.playlists"), MenuIcon.Library, active == PlayerPage.Playlists);
-        DrawNavigation(b, glowTab, T("nav.glow"), MenuIcon.Glow, active == PlayerPage.Glow);
-        DrawNavigation(b, particleTab, T("nav.particles"), MenuIcon.Leaf, active == PlayerPage.Particles);
-        DrawNavigation(b, cinematicTab, T("nav.cinematic"), MenuIcon.Cinematic, active == PlayerPage.Cinematic);
+        DrawNavigation(b, settingsTab, T("nav.settings"), MenuIcon.Settings, active == PlayerPage.Settings);
         DrawNavigation(b, switchPlatform, T("provider.switch"), MenuIcon.Switch, false);
     }
 
@@ -203,27 +199,37 @@ internal sealed partial class PlayerMenu
         }
     }
 
-    private void DrawCinematicPage(SpriteBatch b)
+    private void DrawCinematicSettings(SpriteBatch b)
     {
-        DrawLabel(b, T("nav.cinematic"), pageTitle, Ink, 1.18f);
         string key = config.CinematicModeKey.ToString();
         string hint = config.HasCinematicShortcut
             ? translations.Get(cinematicActive ? "cinematic.press-to-exit" : "cinematic.press-to-enter", new { key }).ToString()
             : config.CinematicModeKey == SButton.None
                 ? T("cinematic.no-shortcut")
                 : translations.Get("cinematic.key-in-use", new { key }).ToString();
-        DrawLabel(b, hint, cinematicShortcut, MutedInk, 0.95f);
+        DrawLabel(b, hint, cinematicShortcut, MutedInk, 0.85f, shrinkToFit: true);
         DrawButton(b, cinematicAction, T(cinematicActive ? "cinematic.exit" : "cinematic.enter"), true, primary: true);
 
-        Rectangle setting = cinematicEntrySetting;
-        bool highlighted = cinematicEntryFocused || setting.Contains(hover);
+        DrawCinematicSetting(b, cinematicEntrySetting, CinematicControl.EntryAnimation,
+            T("cinematic.entry-animation"), config.AnimateCinematicEntry);
+        DrawCinematicSetting(b, cutsceneLyricsSetting, CinematicControl.CutsceneLyrics,
+            T("cinematic.hide-cutscene-lyrics"), config.HideLyricsDuringCutscenes);
+        if (cutsceneLyricsSetting.Bottom + 25 <= cinematicArea.Bottom)
+        {
+            var note = new Rectangle(cinematicArea.X, cutsceneLyricsSetting.Bottom + 2, cinematicArea.Width, 23);
+            DrawLabel(b, T("cinematic.cutscene-lyrics-hint"), note, MutedInk, 0.80f, shrinkToFit: true);
+        }
+    }
+
+    private void DrawCinematicSetting(SpriteBatch b, Rectangle setting, CinematicControl control, string title, bool enabled)
+    {
+        bool highlighted = (settingsGroup == SettingsGroup.Cinematic && cinematicFocus == control) || setting.Contains(hover);
         FillRounded(b, setting, highlighted ? PlayingBackground : HoverBackground, 8);
         int stateWidth = Math.Min(72, setting.Width / 3);
         var state = new Rectangle(setting.Right - stateWidth - 4, setting.Y + 4, stateWidth, setting.Height - 8);
         var label = new Rectangle(setting.X + 10, setting.Y, state.X - setting.X - 18, setting.Height);
-        DrawLabel(b, T("cinematic.entry-animation"), label, Ink, 0.93f);
-        bool animateEntry = config.AnimateCinematicEntry;
-        DrawButton(b, state, T(animateEntry ? "cinematic.animation-on" : "cinematic.animation-off"), true, primary: animateEntry);
+        DrawLabel(b, title, label, Ink, 0.93f, shrinkToFit: true);
+        DrawButton(b, state, T(enabled ? "settings.on" : "settings.off"), true, primary: enabled);
     }
 
     private static MenuIcon ProviderIcon(MusicProvider provider) => provider == MusicProvider.QqMusic ? MenuIcon.Wave : MenuIcon.Music;
@@ -271,6 +277,14 @@ internal sealed partial class PlayerMenu
                 Stroke(7, -6, 7, 4);
                 FillRounded(b, new Rectangle(x + 2, y + 3, 6, 5), color, 2);
                 break;
+            case MenuIcon.Settings:
+                Stroke(-8, -6, 8, -6);
+                Stroke(-8, 0, 8, 0);
+                Stroke(-8, 6, 8, 6);
+                FillRounded(b, new Rectangle(x - 6, y - 8, 5, 5), color, 2);
+                FillRounded(b, new Rectangle(x + 2, y - 2, 5, 5), color, 2);
+                FillRounded(b, new Rectangle(x - 5, y + 4, 5, 5), color, 2);
+                break;
             case MenuIcon.Glow:
                 Stroke(-4, -5, -4, 8);
                 Stroke(-10, 1, 2, 1);
@@ -291,6 +305,15 @@ internal sealed partial class PlayerMenu
                 Fill(b, new Rectangle(x - 9, y + 3, 18, 3), color);
                 Fill(b, new Rectangle(x - 9, y - 3, 2, 6), color);
                 Fill(b, new Rectangle(x + 7, y - 3, 2, 6), color);
+                break;
+            case MenuIcon.Keyboard:
+                Stroke(-9, -6, 9, -6);
+                Stroke(9, -6, 9, 6);
+                Stroke(9, 6, -9, 6);
+                Stroke(-9, 6, -9, -6);
+                for (int key = -6; key <= 6; key += 4)
+                    Fill(b, new Rectangle(x + key - 1, y - 3, 2, 2), color);
+                Stroke(-5, 2, 5, 2);
                 break;
             case MenuIcon.Switch:
                 Stroke(-8, -4, 8, -4);
@@ -323,5 +346,5 @@ internal sealed partial class PlayerMenu
     }
 
     private readonly record struct Palette(Color Accent, Color Strong, Color Tint, Color Rail, Color Edge);
-    private enum MenuIcon { Music, Wave, Search, Library, Glow, Leaf, Cinematic, Switch, Disc, Panel, Close, Chevron }
+    private enum MenuIcon { Music, Wave, Search, Library, Settings, Glow, Leaf, Cinematic, Keyboard, Switch, Disc, Panel, Close, Chevron }
 }

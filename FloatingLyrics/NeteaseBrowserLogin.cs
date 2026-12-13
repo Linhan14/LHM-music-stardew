@@ -9,6 +9,8 @@ namespace FloatingLyrics;
 internal sealed class NeteaseBrowserLogin
 {
     private const string Home = "https://music.163.com/";
+    private const uint WsExAppWindow = 0x00040000;
+    private const uint WsOverlappedWindow = 0x00CF0000;
     private const uint Resize = 0x0005;
     private const uint Move = 0x0003;
     private const uint Close = 0x0010;
@@ -32,12 +34,7 @@ internal sealed class NeteaseBrowserLogin
         await WindowSlot.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            IntPtr owner = GetForegroundWindow();
-            GetWindowThreadProcessId(owner, out uint processId);
-            if (processId != Environment.ProcessId)
-                owner = IntPtr.Zero;
-
-            var window = new SignInWindow(title, owner, loaderDirectory, profileDirectory, verify, token);
+            var window = new SignInWindow(title, loaderDirectory, profileDirectory, verify, token);
             var thread = new Thread(window.Run) { Name = "LHM music web sign-in", IsBackground = true };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
@@ -52,7 +49,6 @@ internal sealed class NeteaseBrowserLogin
     private sealed class SignInWindow
     {
         private readonly string title;
-        private readonly IntPtr owner;
         private readonly string loaderDirectory;
         private readonly string profileDirectory;
         private readonly Func<string, CancellationToken, Task<MusicLogin?>> verify;
@@ -65,11 +61,10 @@ internal sealed class NeteaseBrowserLogin
         private MusicLogin? login;
         private Exception? failure;
 
-        public SignInWindow(string title, IntPtr owner, string loaderDirectory, string profileDirectory,
+        public SignInWindow(string title, string loaderDirectory, string profileDirectory,
             Func<string, CancellationToken, Task<MusicLogin?>> verify, CancellationToken caller)
         {
             this.title = title;
-            this.owner = owner;
             this.loaderDirectory = loaderDirectory;
             this.profileDirectory = profileDirectory;
             this.verify = verify;
@@ -101,9 +96,10 @@ internal sealed class NeteaseBrowserLogin
 
                 int width = Math.Min(1040, Math.Max(400, GetSystemMetrics(0) - 72));
                 int height = Math.Min(810, Math.Max(360, GetSystemMetrics(1) - 100));
-                handle = CreateWindowEx(0, className, title, 0x00CF0000,
+                // Give the login window its own taskbar entry so players can restore it after minimizing.
+                handle = CreateWindowEx(WsExAppWindow, className, title, WsOverlappedWindow,
                     (GetSystemMetrics(0) - width) / 2, (GetSystemMetrics(1) - height) / 2,
-                    width, height, owner, IntPtr.Zero, instance, IntPtr.Zero);
+                    width, height, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
                 if (handle == IntPtr.Zero)
                     throw new Win32Exception();
 
@@ -343,10 +339,6 @@ internal sealed class NeteaseBrowserLogin
     private static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr window);
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")]

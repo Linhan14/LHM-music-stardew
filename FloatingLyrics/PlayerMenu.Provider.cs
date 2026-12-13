@@ -29,7 +29,7 @@ internal sealed partial class PlayerMenu
         ReleaseSearchFocus();
         dragPosition = null;
         queueOpen = false;
-        EndParticlePreview();
+        CloseSettings();
         choosingProvider = true;
         providerFocus = config.Provider == MusicProvider.QqMusic ? MusicProvider.QqMusic : MusicProvider.NetEase;
         showProviderFocus = false;
@@ -86,7 +86,7 @@ internal sealed partial class PlayerMenu
 
     private void LayoutProviders()
     {
-        providerBrand = new Rectangle(panel.X + 16, panel.Y + 10, Math.Min(220, close.X - panel.X - 20), 40);
+        providerBrand = new Rectangle(panel.X + 16, panel.Y + 10, Math.Min(220, settingsButton.X - panel.X - 20), 40);
         bool sideBySide = panel.Width >= 565;
         const int gap = 12;
         int cardWidth = Math.Min(280, (panel.Width - 36 - (sideBySide ? gap : 0)) / (sideBySide ? 2 : 1));

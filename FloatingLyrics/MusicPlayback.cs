@@ -16,6 +16,7 @@ internal sealed class MusicPlayback : IDisposable
     private LrcTimeline timeline = LrcTimeline.Empty;
     private readonly PlaybackQueue queue = new();
     private int failedOpenings;
+    private int volume = 100;
 
     public MusicPlayback(IMusicCatalog catalog, bool animateLyrics, LyricTransition lyrics, Action<string> warn)
     {
@@ -37,6 +38,16 @@ internal sealed class MusicPlayback : IDisposable
     public bool CanChangeTrack => queue.Count > 1;
     public MusicSong QueuedSong(int index) => queue[index];
     public LyricTransition Lyrics { get; }
+
+    public int Volume
+    {
+        get => volume;
+        set
+        {
+            volume = Math.Clamp(value, 0, 100);
+            audio?.SetVolume(volume);
+        }
+    }
 
     public void SelectCatalog(IMusicCatalog selected)
     {
@@ -147,6 +158,7 @@ internal sealed class MusicPlayback : IDisposable
 
                 audio = track;
                 DurationMs = track.DurationMs;
+                audio.SetVolume(Volume);
                 audio.Play();
                 Status = PlaybackStatus.Playing;
                 failedOpenings = 0;

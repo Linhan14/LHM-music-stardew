@@ -130,6 +130,7 @@ internal sealed class MusicAudioTrack : IDisposable
 {
     private readonly MemoryStream audio;
     private readonly StreamMediaFoundationReader reader;
+    private readonly VolumeWaveProvider16 volumeProvider;
     private readonly WaveOutEvent output;
     private readonly Action<string> warn;
     private volatile TaskCompletionSource<StoppedEventArgs>? playback;
@@ -144,7 +145,9 @@ internal sealed class MusicAudioTrack : IDisposable
         output = new WaveOutEvent { DesiredLatency = 120 };
         try
         {
-            output.Init(reader);
+            // Scale the decoded PCM so the game's own sounds keep their original volume.
+            volumeProvider = new VolumeWaveProvider16(reader);
+            output.Init(volumeProvider);
             DurationMs = (long)reader.TotalTime.TotalMilliseconds;
             if (DurationMs <= 0)
                 throw new MusicServiceException("online.audio");
@@ -162,6 +165,8 @@ internal sealed class MusicAudioTrack : IDisposable
     public long PositionMs => Math.Clamp(startPosition + (output.GetPosition() - startDeviceBytes) * 1000 /
         reader.WaveFormat.AverageBytesPerSecond, 0, DurationMs);
     public Task<StoppedEventArgs>? Completion => playback?.Task;
+
+    public void SetVolume(int percent) => volumeProvider.Volume = percent / 100f;
 
     public void Play()
     {

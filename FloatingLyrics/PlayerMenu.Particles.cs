@@ -25,34 +25,43 @@ internal sealed partial class PlayerMenu
     private Season? previewSeason;
     private float previewElapsed;
 
-    private void LayoutSettings()
+    private void LayoutLyricSettings()
     {
-        const int gap = 6;
-        int buttonHeight = pageBody.Height < 224 ? 33 : 37;
-        int glowColumns = Math.Clamp((pageBody.Width + gap) / (34 + gap), 1, glowChoices.Length);
-        int particleColumns = Math.Clamp((pageBody.Width + gap) / (61 + gap), 1, particleChoices.Length);
-        int glowRows = (glowChoices.Length + glowColumns - 1) / glowColumns;
-        int particleRows = (particleChoices.Length + particleColumns - 1) / particleColumns;
-        int lowerHeight = Math.Max(32 + glowRows * (buttonHeight + gap), 9 + (particleRows + 1) * (buttonHeight + gap));
-        int stageHeight = Math.Clamp(pageBody.Height - lowerHeight - 8, 26, 132);
-        sampleStage = new Rectangle(pageBody.X, pageBody.Y, pageBody.Width, stageHeight);
-        glowStrength = new Rectangle(pageBody.X, sampleStage.Bottom + 8, pageBody.Width, 24);
-        LayoutChoices(glowChoices, glowColumns, 41, glowStrength.Bottom + 3, buttonHeight, gap);
-        LayoutChoices(particleChoices, particleColumns, 82, sampleStage.Bottom + 10, buttonHeight, gap);
+        int actionWidth = Math.Min(156, particleArea.Width / 2);
+        int height = settingsRowHeight;
+        if (compactSettings)
+        {
+            int glowColumns = glowArea.Width >= 266 ? glowChoices.Length : 5;
+            int particleColumns = particleArea.Width >= 310 ? particleChoices.Length : 3;
+            int rows = particleColumns == particleChoices.Length ? 1 : 2;
+            height = Math.Clamp((glowArea.Height - 36) / (rows + 1) - 5, 18, height);
+            int stageHeight = Math.Clamp(glowArea.Height - (rows + 1) * (height + 5), 22, 132);
+            sampleStage = new Rectangle(glowArea.X, glowArea.Y, glowArea.Width, stageHeight);
+            glowStrength = new Rectangle(glowArea.X, sampleStage.Bottom + 5, glowArea.Width, height);
+            particlePreviewButton = new Rectangle(particleArea.Right - actionWidth, glowStrength.Y, actionWidth, height);
+            particleDescription = new Rectangle(particleArea.X, glowStrength.Y, particleArea.Width - actionWidth - 6, height);
+            LayoutChoices(glowChoices, glowArea, glowColumns, glowStrength.Bottom + 5, height);
+            LayoutChoices(particleChoices, particleArea, particleColumns, particlePreviewButton.Bottom + 5, height);
+            return;
+        }
 
-        int actionWidth = Math.Min(144, pageBody.Width / 2);
-        int actionY = particleChoices[^1].Bottom + 8;
-        particlePreviewButton = new Rectangle(pageBody.Right - actionWidth, actionY, actionWidth, buttonHeight);
-        particleDescription = new Rectangle(pageBody.X, actionY, pageBody.Width - actionWidth - 8, buttonHeight);
+        glowStrength = new Rectangle(glowArea.Right - actionWidth, glowArea.Y, actionWidth, height);
+        sampleStage = new Rectangle(glowArea.X, glowStrength.Bottom + 6, glowArea.Width, glowArea.Height - 2 * height - 14);
+        LayoutChoices(glowChoices, glowArea, glowChoices.Length, glowArea.Bottom - height, height);
+        particlePreviewButton = new Rectangle(particleArea.Right - actionWidth, particleArea.Y, actionWidth, height);
+        particleDescription = new Rectangle(particleArea.X, particlePreviewButton.Bottom + 2, particleArea.Width, 24);
+        LayoutChoices(particleChoices, particleArea, particleChoices.Length, particleArea.Bottom - height, height);
     }
 
-    private void LayoutChoices(Rectangle[] choices, int columns, int maxWidth, int top, int buttonHeight, int gap)
+    private static void LayoutChoices(Rectangle[] choices, Rectangle area, int columns, int top, int buttonHeight)
     {
-        int buttonWidth = Math.Min(maxWidth, (pageBody.Width - (columns - 1) * gap) / columns);
+        const int gap = 4;
         for (int index = 0; index < choices.Length; index++)
         {
-            choices[index] = new Rectangle(pageBody.X + index % columns * (buttonWidth + gap),
-                top + index / columns * (buttonHeight + gap), buttonWidth, buttonHeight);
+            int column = index % columns;
+            int left = column * (area.Width + gap) / columns;
+            int right = (column + 1) * (area.Width + gap) / columns - gap;
+            choices[index] = new Rectangle(area.X + left, top + index / columns * (buttonHeight + gap), right - left, buttonHeight);
         }
     }
 
@@ -72,7 +81,7 @@ internal sealed partial class PlayerMenu
     {
         switch (key)
         {
-            case Keys.Enter: SelectPage(browsePage); return true;
+            case Keys.Enter: CloseSettings(); return true;
             case Keys.Left: saveGlow(Math.Max(0, config.LyricGlow - 1)); return true;
             case Keys.Right: saveGlow(Math.Min(ModConfig.MaxGlow, config.LyricGlow + 1)); return true;
             case Keys.Home: saveGlow(0); return true;
@@ -134,26 +143,22 @@ internal sealed partial class PlayerMenu
 
     private void DrawGlow(SpriteBatch b)
     {
-        DrawLabel(b, T("nav.glow"), pageTitle, Ink, 1.18f);
-        DrawSettingsSample(b, null);
         string strength = translations.Get("glow.strength", new { level = config.LyricGlow }).ToString();
-        DrawLabel(b, strength, glowStrength, Ink, 0.91f);
+        DrawLabel(b, strength, glowStrength, MutedInk, 0.86f, centered: !compactSettings);
         for (int level = 0; level < glowChoices.Length; level++)
             DrawSettingChoice(b, glowChoices[level], level.ToString(), config.LyricGlow == level);
     }
 
     private void DrawParticles(SpriteBatch b)
     {
-        DrawLabel(b, T("nav.particles"), pageTitle, Ink, 1.18f);
-        DrawSettingsSample(b, previewSeason);
-
         int style = (int)config.ParticleStyle;
         for (int index = 0; index < particleChoices.Length; index++)
-            DrawSettingChoice(b, particleChoices[index], T(ParticleLabels[index]), index == style, index == particleFocus,
+            DrawSettingChoice(b, particleChoices[index], T(ParticleLabels[index]), index == style,
+                settingsGroup == SettingsGroup.Particles && index == particleFocus,
                 showCheck: index == style && particleChoices[index].Width >= 74);
 
         DrawLabel(b, T(config.AnimateLyrics ? ParticleDescriptions[style] : "particles.animation-disabled"),
-            particleDescription, MutedInk, 0.88f);
+            particleDescription, MutedInk, 0.88f, shrinkToFit: true);
         DrawButton(b, particlePreviewButton, T("particles.preview"), config.AnimateLyrics, primary: true);
     }
 
@@ -171,7 +176,7 @@ internal sealed partial class PlayerMenu
             DrawStroke(b, check, check + new Vector2(6, -6), AccentHover);
             interior.Width -= 16;
         }
-        DrawLabel(b, label, interior, selected ? AccentHover : Ink, 0.89f, centered: true);
+        DrawLabel(b, label, interior, selected ? AccentHover : Ink, 0.89f, centered: true, shrinkToFit: true);
     }
 
     private void DrawSettingsSample(SpriteBatch b, Season? season)

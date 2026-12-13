@@ -11,16 +11,22 @@ internal sealed class GameText : IDisposable
     private readonly Dictionary<string, SpriteFont?> fallbackFonts = new();
     private readonly Dictionary<LabelKey, Texture2D> rasterized = new();
 
-    public void DrawLabel(SpriteBatch batch, string source, Rectangle bounds, Color color, float scale, bool centered)
+    public void DrawLabel(SpriteBatch batch, string source, Rectangle bounds, Color color, float scale, bool centered, bool shrinkToFit = false)
     {
         if (source.Length == 0 || bounds.Width <= 0 || bounds.Height <= 0)
             return;
 
         if (FindFont(source) is { } font)
         {
-            string label = Fit(font, source, bounds.Width / scale);
-            Vector2 size = font.MeasureString(label) * scale;
-            batch.DrawString(font, label, LabelPosition(bounds, size, centered), color, 0, Vector2.Zero, scale, SpriteEffects.None, 0);
+            Vector2 size = font.MeasureString(source);
+            if (shrinkToFit && size.X * scale > bounds.Width)
+                scale = Math.Max(0.55f, bounds.Width / size.X);
+            if (size.X * scale > bounds.Width + 0.01f)
+            {
+                source = Truncate(font, source, bounds.Width / scale);
+                size = font.MeasureString(source);
+            }
+            batch.DrawString(font, source, LabelPosition(bounds, size * scale, centered), color, 0, Vector2.Zero, scale, SpriteEffects.None, 0);
             return;
         }
 
@@ -79,11 +85,8 @@ internal sealed class GameText : IDisposable
         new((int)(centered ? bounds.X + (bounds.Width - size.X) / 2 : bounds.X),
             (int)(bounds.Y + (bounds.Height - size.Y) / 2));
 
-    private static string Fit(SpriteFont font, string text, float maxWidth)
+    private static string Truncate(SpriteFont font, string text, float maxWidth)
     {
-        if (font.MeasureString(text).X <= maxWidth)
-            return text;
-
         const string ellipsis = "...";
         float available = maxWidth - font.MeasureString(ellipsis).X;
         return available <= 0 ? string.Empty : text[..FittingLength(font, text, available)].TrimEnd() + ellipsis;

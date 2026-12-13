@@ -6,6 +6,8 @@ namespace FloatingLyrics;
 
 internal sealed class NeteaseAccount : IMusicAccount
 {
+    // Use the same desktop client metadata for QR creation and polling only.
+    private const string QrClientCookie = "os=pc; appver=2.10.13";
     private static readonly Regex FoldedCookies = new(@",\s*(?=(?:MUSIC_U|__csrf)=)", RegexOptions.CultureInvariant);
     private readonly NeteaseWeb web;
     private readonly MusicSessionFile sessionFile;
@@ -24,7 +26,6 @@ internal sealed class NeteaseAccount : IMusicAccount
     }
 
     public bool HasSession => cookie is not null;
-    public bool PreferWebsite { get; set; }
     public MusicProfile? Profile { get; private set; }
 
     public string RequireCookie() => cookie ?? throw new MusicServiceException("online.login");
@@ -54,7 +55,7 @@ internal sealed class NeteaseAccount : IMusicAccount
         string stage = "account.generate-failed";
         try
         {
-            NeteaseResponse generated = await web.PostWebAsync("/weapi/login/qrcode/unikey", null, token,
+            NeteaseResponse generated = await web.PostWebAsync("/weapi/login/qrcode/unikey", QrClientCookie, token,
                 new() { ["type"] = 1 }).ConfigureAwait(false);
             string key = MusicJson.Text(generated.RequireSuccess(), "unikey");
             if (key.Length is < 1 or > 128 || key.Any(c => c is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '-' or '_')))
@@ -72,7 +73,7 @@ internal sealed class NeteaseAccount : IMusicAccount
                 long code;
                 try
                 {
-                    result = await web.PostWebAsync("/weapi/login/qrcode/client/login", null, token,
+                    result = await web.PostWebAsync("/weapi/login/qrcode/client/login", QrClientCookie, token,
                         new() { ["key"] = key, ["type"] = 1 }).ConfigureAwait(false);
                     code = MusicJson.Number(result.Body, "code");
                     if (code is < 800 or > 803)

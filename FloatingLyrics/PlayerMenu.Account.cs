@@ -22,7 +22,6 @@ internal sealed partial class PlayerMenu
     private string? qrAddress;
     private byte[]? qrImage;
     private NeteaseAccount? ActiveNetEase => account as NeteaseAccount;
-    private bool PreferWebsite => ActiveNetEase?.PreferWebsite == true;
 
     private void ToggleAccountPanel()
     {
@@ -43,10 +42,10 @@ internal sealed partial class PlayerMenu
         ReleaseSearchFocus();
         dragPosition = null;
         queueOpen = false;
-        EndParticlePreview();
+        CloseSettings();
         accountOpen = true;
         accountError = null;
-        if (account.Profile is null && (account.HasSession || !PreferWebsite))
+        if (account.Profile is null)
             StartAccountRequest(account.HasSession ? AccountMethod.Restore : AccountMethod.Qr);
         Layout();
     }
@@ -59,7 +58,7 @@ internal sealed partial class PlayerMenu
     }
 
     private bool WebsitePending => accountRequest?.Method == AccountMethod.Website;
-    private bool ShowWebsiteAction => ActiveNetEase is not null && account.Profile is null && !PreferWebsite && !WebsitePending &&
+    private bool ShowWebsiteAction => ActiveNetEase is not null && account.Profile is null && !WebsitePending &&
         accountRequest?.Method != AccountMethod.Restore;
     private bool CanUseAccountAction => WebsitePending || accountRequest is null || accountRequest.Prompt.HasQr;
 
@@ -78,7 +77,7 @@ internal sealed partial class PlayerMenu
         if (accountAction.Contains(x, y))
             UseAccountAction();
         else if (ShowWebsiteAction && websiteAction.Contains(x, y))
-            StartWebsiteRequest();
+            StartAccountRequest(AccountMethod.Website);
     }
 
     private void UseAccountAction()
@@ -103,22 +102,10 @@ internal sealed partial class PlayerMenu
             ClearAccountLibrary();
             accountError = null;
             Layout();
-            if (PreferWebsite)
-                return;
         }
 
-        if (PreferWebsite)
-            StartWebsiteRequest();
-        else
-            StartAccountRequest(account.HasSession ? AccountMethod.Restore : AccountMethod.Qr);
-    }
-
-    private void StartWebsiteRequest()
-    {
-        if (ActiveNetEase is not { } netease)
-            return;
-        netease.PreferWebsite = true;
-        StartAccountRequest(AccountMethod.Website);
+        // NetEase can ask for verification while restoring a saved login. The retry action starts a fresh scan.
+        StartAccountRequest(ActiveNetEase is null && account.HasSession ? AccountMethod.Restore : AccountMethod.Qr);
     }
 
     private void StartAccountRequest(AccountMethod method)
@@ -160,9 +147,7 @@ internal sealed partial class PlayerMenu
         AccountResult result = lookup.Task!.Result;
         CancelAccountRequest();
         ReleaseQr();
-        if (result.Error == "account.security-check" && ActiveNetEase is { } netease)
-            netease.PreferWebsite = true;
-        if (lookup.Method == AccountMethod.Restore && result.Error is "online.login" or "account.security-check")
+        if (lookup.Method == AccountMethod.Restore && result.Error == "online.login")
         {
             RequireNewSignIn();
             return;
@@ -177,7 +162,10 @@ internal sealed partial class PlayerMenu
             sessionNotice = account.Accept(login) ? null : "account.save-failed";
         else
             account.SetProfile(profile);
-        SelectPage(PlayerPage.Home);
+        if (page == PlayerPage.Settings)
+            CloseAccountPanel();
+        else
+            SelectPage(PlayerPage.Home);
         Layout();
     }
 
@@ -199,9 +187,9 @@ internal sealed partial class PlayerMenu
         openedPlaylist = null;
         sessionNotice = null;
         searchBox.Text = string.Empty;
-        page = browsePage = PlayerPage.Home;
+        CloseSettings();
+        page = PlayerPage.Home;
         view = LibraryView.Search;
-        EndParticlePreview();
         SetEntries(Array.Empty<LibraryEntry>(), null);
     }
 
@@ -227,7 +215,7 @@ internal sealed partial class PlayerMenu
 
         int inset = panel.Width >= 580 ? 24 : 12;
         int switchWidth = Math.Min(128, panel.Width / 3);
-        signInSwitch = new Rectangle(close.X - switchWidth - 6, close.Y, switchWidth, close.Height);
+        signInSwitch = new Rectangle(settingsButton.X - switchWidth - 6, close.Y, switchWidth, close.Height);
         signInBrand = new Rectangle(panel.X + inset, close.Y, signInSwitch.X - panel.X - inset - 6, close.Height);
         int contentWidth = panel.Width - inset * 2;
         accountTitle = new Rectangle(panel.X + inset, panel.Y + 54, contentWidth, 36);
@@ -263,19 +251,19 @@ internal sealed partial class PlayerMenu
             return;
         }
 
-        LoginPrompt prompt = accountRequest?.Prompt ?? new LoginPrompt(PreferWebsite ? "account.web-ready" : "account.generating");
+        LoginPrompt prompt = accountRequest?.Prompt ?? new LoginPrompt("account.generating");
         LayoutSignInActions(prompt.HasQr);
         DrawBrand(b, signInBrand, T(ProviderLabel(config.Provider)), ProviderIcon(config.Provider));
         DrawButton(b, signInSwitch, T("provider.switch"), true);
         string instructions = config.Provider == MusicProvider.QqMusic ? "qq.instructions" :
-            PreferWebsite ? "account.web-instructions" : "account.instructions";
+            WebsitePending ? "account.web-instructions" : "account.instructions";
         DrawLabel(b, T(instructions), accountHint, MutedInk, 0.93f, centered: true);
         DrawQr(b, prompt);
         DrawLabel(b, T(accountError ?? (prompt.MessageKey == "account.generating" ? sessionNotice : null) ?? prompt.MessageKey),
             accountStatus, accountError is null ? MutedInk : ErrorInk, 0.93f, centered: true);
-        string action = WebsitePending ? "account.web-cancel" : PreferWebsite ? "account.web-open" :
+        string action = WebsitePending ? "account.web-cancel" :
             prompt.HasQr ? "account.refresh" : "account.retry";
-        DrawButton(b, accountAction, T(action), CanUseAccountAction, primary: PreferWebsite && !WebsitePending);
+        DrawButton(b, accountAction, T(action), CanUseAccountAction, primary: ShowWebsiteAction);
         if (ShowWebsiteAction)
             DrawButton(b, websiteAction, T("account.web-alternative"), true);
     }

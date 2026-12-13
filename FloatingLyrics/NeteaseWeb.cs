@@ -59,7 +59,7 @@ internal sealed class NeteaseWeb : IDisposable
 
             long code = MusicJson.Number(body, "code");
             if (!response.IsSuccessStatusCode)
-                throw Error(code == 8821 ? code : (int)response.StatusCode);
+                throw Error(code is -462 or 8821 ? code : (int)response.StatusCode);
 
             string? session = null;
             if (path == "/weapi/login/qrcode/client/login" && code == 803 &&
@@ -99,6 +99,7 @@ internal sealed class NeteaseWeb : IDisposable
         301 or 401 => "online.login",
         429 => "online.rate-limit",
         408 or 504 => "online.timeout",
+        -462 => "account.network-risk",
         8821 => "account.security-check",
         0 or 200 or 803 => "online.response",
         _ => "online.request-error"

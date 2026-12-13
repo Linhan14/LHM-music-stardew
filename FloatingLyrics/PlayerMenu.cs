@@ -16,9 +16,11 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private readonly ITranslationHelper translations;
     private readonly ModConfig config;
     private readonly Action<int> saveGlow;
+    private readonly Action<int> saveVolume;
     private readonly bool cinematicActive;
     private readonly Action toggleCinematicMode;
     private readonly Action<bool> saveCinematicEntry;
+    private readonly Action<bool> saveHideLyricsDuringCutscenes;
     private readonly Action<string> warn;
     private readonly TextBox searchBox;
 
@@ -37,7 +39,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private int selectedRow = -1;
     private double? dragPosition;
     private bool hasPlayableTracks;
-    private bool cinematicEntryFocused;
+    private CinematicControl cinematicFocus;
 
     private Rectangle searchField;
     private Rectangle searchAction;
@@ -48,12 +50,14 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private TrackTable libraryTable;
 
     private bool IsLibraryPage => page is PlayerPage.Search or PlayerPage.Playlists;
-    public bool IsCinematicPage => SignedIn && page == PlayerPage.Cinematic && !choosingProvider && !accountOpen && !queueOpen;
+    public bool CanUseCinematicShortcut => page == PlayerPage.Settings && !queueOpen && editingShortcut is null &&
+        IsGroupVisible(SettingsGroup.Cinematic);
 
     public PlayerMenu(MusicPlayback playback, LyricRenderer renderer, GameText text, ITranslationHelper translations, MusicService netEase,
         MusicService qqMusic, ModConfig config, Action<MusicProvider> saveProvider, Action<int> saveGlow,
-        Action<LyricParticleStyle> saveParticleStyle, bool cinematicActive, Action toggleCinematicMode,
-        Action<bool> saveCinematicEntry, Action<string> warn)
+        Action<LyricParticleStyle> saveParticleStyle, Action<int> saveVolume, bool cinematicActive, Action toggleCinematicMode,
+        Action<bool> saveCinematicEntry, Action<bool> saveHideLyricsDuringCutscenes,
+        Func<SButton, SButton, bool> saveShortcuts, Action<string> warn)
     {
         this.playback = playback;
         this.renderer = renderer;
@@ -64,10 +68,13 @@ internal sealed partial class PlayerMenu : IClickableMenu
         this.config = config;
         this.saveProvider = saveProvider;
         this.saveGlow = saveGlow;
+        this.saveVolume = saveVolume;
         this.saveParticleStyle = saveParticleStyle;
         this.cinematicActive = cinematicActive;
         this.toggleCinematicMode = toggleCinematicMode;
         this.saveCinematicEntry = saveCinematicEntry;
+        this.saveHideLyricsDuringCutscenes = saveHideLyricsDuringCutscenes;
+        this.saveShortcuts = saveShortcuts;
         this.warn = warn;
 
         searchBox = new TextBox(Game1.content.Load<Texture2D>("LooseSprites/textBox"), null, Game1.smallFont, Ink)
@@ -87,19 +94,28 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void receiveLeftClick(int x, int y, bool playSound = true)
     {
+        if (editingShortcut.HasValue && !playerShortcutRow.Contains(x, y) && !cinematicShortcutRow.Contains(x, y))
+            CancelShortcutEdit();
         if (close.Contains(x, y))
         {
             exitThisMenu(playSound);
             return;
         }
-        if (choosingProvider)
+        if (!ShowSidebar)
         {
-            ClickProvider(x, y);
-            return;
-        }
-        if (!SignedIn)
-        {
-            ClickAccount(x, y);
+            if (settingsButton.Contains(x, y))
+            {
+                if (page == PlayerPage.Settings)
+                    CloseSettings();
+                else
+                    OpenSettings(SettingsGroup.Shortcuts);
+            }
+            else if (page == PlayerPage.Settings)
+                ClickSettings(x, y);
+            else if (choosingProvider)
+                ClickProvider(x, y);
+            else
+                ClickAccount(x, y);
             return;
         }
         if (switchPlatform.Contains(x, y))
@@ -122,19 +138,9 @@ internal sealed partial class PlayerMenu : IClickableMenu
             SelectPage(PlayerPage.Playlists);
             return;
         }
-        if (glowTab.Contains(x, y))
+        if (settingsTab.Contains(x, y))
         {
-            SelectPage(PlayerPage.Glow);
-            return;
-        }
-        if (particleTab.Contains(x, y))
-        {
-            SelectPage(PlayerPage.Particles);
-            return;
-        }
-        if (cinematicTab.Contains(x, y))
-        {
-            SelectPage(PlayerPage.Cinematic);
+            OpenSettings(page == PlayerPage.Settings ? settingsGroup : SettingsGroup.Glow);
             return;
         }
         if (!accountOpen && page == PlayerPage.Search && searchField.Contains(x, y) && (!queueOpen || !queuePanel.Contains(x, y)))
@@ -155,17 +161,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
         queueOpen = false;
         if (accountOpen)
             ClickAccount(x, y);
-        else if (page == PlayerPage.Glow)
-            ClickGlow(x, y);
-        else if (page == PlayerPage.Particles)
-            ClickParticles(x, y);
-        else if (page == PlayerPage.Cinematic)
-        {
-            if (cinematicAction.Contains(x, y))
-                toggleCinematicMode();
-            else if (cinematicEntrySetting.Contains(x, y))
-                ToggleCinematicEntrySetting();
-        }
+        else if (page == PlayerPage.Settings)
+            ClickSettings(x, y);
         else if (IsLibraryPage)
             ClickLibrary(x, y);
     }
@@ -193,22 +190,37 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void leftClickHeld(int x, int y)
     {
-        if (dragPosition.HasValue)
-            dragPosition = FractionAt(x);
+        if (draggingVolume)
+            SetVolumeAt(x);
+        else if (dragPosition.HasValue)
+            dragPosition = FractionAt(progress, x);
     }
 
     public override void releaseLeftClick(int x, int y)
     {
+        if (draggingVolume)
+        {
+            SetVolumeAt(x);
+            FinishVolumeDrag();
+            return;
+        }
         if (!dragPosition.HasValue)
             return;
 
         dragPosition = null;
-        playback.Seek((long)(FractionAt(x) * playback.DurationMs));
+        playback.Seek((long)(FractionAt(progress, x) * playback.DurationMs));
     }
 
     public override void receiveScrollWheelAction(int direction)
     {
-        if (choosingProvider || accountOpen || !SignedIn)
+        if (!ShowSidebar || draggingVolume || dragPosition.HasValue)
+            return;
+        if (volumeButton.Contains(hover) || volumeSlider.Contains(hover))
+        {
+            AdjustVolume(Math.Sign(direction));
+            return;
+        }
+        if (accountOpen)
             return;
 
         int amount = direction > 0 ? -1 : 1;
@@ -220,6 +232,11 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void receiveKeyPress(Keys key)
     {
+        if (page == PlayerPage.Settings && !queueOpen)
+        {
+            if (HandleSettingsKey(key) || !ShowSidebar)
+                return;
+        }
         if (choosingProvider)
         {
             HandleProviderKey(key);
@@ -241,33 +258,28 @@ internal sealed partial class PlayerMenu : IClickableMenu
                 ReleaseSearchFocus();
             return;
         }
-        if (!queueOpen && ((page == PlayerPage.Glow && HandleGlowKey(key)) || (page == PlayerPage.Particles && HandleParticleKey(key))))
-            return;
-
         switch (key)
         {
             case Keys.Escape or Keys.Back when queueOpen: queueOpen = false; break;
-            case Keys.Escape when !IsLibraryPage && page != PlayerPage.Home: SelectPage(browsePage); break;
             case Keys.Escape: exitThisMenu(); break;
             case Keys.Space: Toggle(); break;
             case Keys.Left: playback.Seek(playback.PositionMs - SkipMs); break;
             case Keys.Right: playback.Seek(playback.PositionMs + SkipMs); break;
             case Keys.M: CyclePlaybackMode(); break;
             case Keys.Q: ToggleQueue(); break;
+            case Keys.OemPlus or Keys.Add: AdjustVolume(1); break;
+            case Keys.OemMinus or Keys.Subtract: AdjustVolume(-1); break;
             case Keys.PageUp: ChangeTrack(-1); break;
             case Keys.PageDown: ChangeTrack(1); break;
             case Keys.Up when queueOpen: MoveQueueSelection(-1); break;
             case Keys.Down when queueOpen: MoveQueueSelection(1); break;
             case Keys.Enter when queueOpen: SelectQueuedSong(queueSelection); break;
-            case Keys.Tab when IsCinematicPage: cinematicEntryFocused = !cinematicEntryFocused; break;
-            case Keys.Enter when IsCinematicPage && cinematicEntryFocused: ToggleCinematicEntrySetting(); break;
-            case Keys.Enter when IsCinematicPage: toggleCinematicMode(); break;
             case Keys.Up when IsLibraryPage: MoveSelection(-1); break;
             case Keys.Down when IsLibraryPage: MoveSelection(1); break;
             case Keys.Enter when IsLibraryPage: UseSelected(); break;
             case Keys.F5 when IsLibraryPage: RefreshLibrary(); break;
-            case Keys.G: SelectPage(page == PlayerPage.Glow ? browsePage : PlayerPage.Glow); break;
-            case Keys.P: SelectPage(page == PlayerPage.Particles ? browsePage : PlayerPage.Particles); break;
+            case Keys.G: OpenSettings(SettingsGroup.Glow); break;
+            case Keys.P: OpenSettings(SettingsGroup.Particles); break;
             case Keys.L: OpenAccountPanel(); break;
             case Keys.Back when page == PlayerPage.Playlists && view == LibraryView.PlaylistTracks: ShowAccountPlaylists(); break;
             case Keys.Tab when !queueOpen && (page is PlayerPage.Search or PlayerPage.Home):
@@ -287,29 +299,33 @@ internal sealed partial class PlayerMenu : IClickableMenu
             CloseAccountPanel();
         queueOpen = false;
         dragPosition = null;
-        cinematicEntryFocused = false;
-        if (next is not (PlayerPage.Glow or PlayerPage.Particles or PlayerPage.Cinematic))
-            browsePage = next;
+        bool reselecting = page == next;
+        CloseSettings();
         if (next == PlayerPage.Search)
             ShowSearch();
-        else if (next == PlayerPage.Playlists && (view != LibraryView.PlaylistTracks || page == PlayerPage.Playlists))
+        else if (next == PlayerPage.Playlists && (view != LibraryView.PlaylistTracks || reselecting))
             ShowAccountPlaylists();
-        else if (next == PlayerPage.Particles && page != next)
-            particleFocus = (int)config.ParticleStyle;
-        if (next != PlayerPage.Particles)
-            EndParticlePreview();
         page = next;
     }
 
-    private void ToggleCinematicEntrySetting() => saveCinematicEntry(!config.AnimateCinematicEntry);
+    private void ActivateCinematicControl(CinematicControl control)
+    {
+        cinematicFocus = control;
+        switch (control)
+        {
+            case CinematicControl.Mode: toggleCinematicMode(); break;
+            case CinematicControl.EntryAnimation: saveCinematicEntry(!config.AnimateCinematicEntry); break;
+            case CinematicControl.CutsceneLyrics: saveHideLyricsDuringCutscenes(!config.HideLyricsDuringCutscenes); break;
+        }
+    }
 
     public override void update(GameTime time)
     {
         base.update(time);
+        AdvanceParticlePreview(time);
         if (choosingProvider)
             return;
         UpdateAccount();
-        AdvanceParticlePreview(time);
         if (playback.NoticeKey == "online.login")
         {
             RequireNewSignIn();
@@ -334,6 +350,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     protected override void cleanupBeforeExit()
     {
+        FinishVolumeDrag();
         ReleaseSearchFocus();
         CancelRequest();
         CloseAccountPanel();
@@ -344,10 +361,16 @@ internal sealed partial class PlayerMenu : IClickableMenu
     public override void draw(SpriteBatch b)
     {
         DrawFrame(b);
-        if (choosingProvider)
-            DrawProviders(b);
-        else if (!SignedIn)
-            DrawAccount(b);
+        if (!ShowSidebar)
+        {
+            if (page == PlayerPage.Settings)
+                DrawSettings(b);
+            else if (choosingProvider)
+                DrawProviders(b);
+            else
+                DrawAccount(b);
+            DrawSettingChoice(b, settingsButton, T(page == PlayerPage.Settings ? "settings.done" : "nav.settings"), selected: false);
+        }
         else
         {
             DrawSidebar(b);
@@ -355,17 +378,13 @@ internal sealed partial class PlayerMenu : IClickableMenu
                 DrawAccount(b);
             else if (IsLibraryPage)
                 DrawLibrary(b);
-            else if (page == PlayerPage.Glow)
-                DrawGlow(b);
-            else if (page == PlayerPage.Particles)
-                DrawParticles(b);
-            else if (page == PlayerPage.Cinematic)
-                DrawCinematicPage(b);
+            else if (page == PlayerPage.Settings)
+                DrawSettings(b);
             else
                 DrawHome(b);
-            DrawPlayback(b);
             if (queueOpen)
                 DrawQueue(b);
+            DrawPlayback(b);
         }
         DrawClose(b);
         drawMouse(b);
@@ -743,7 +762,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
             Game1.keyboardDispatcher.Subscriber = null;
     }
 
-    private double FractionAt(int x) => Math.Clamp((double)(x - progress.X - 8) / Math.Max(1, progress.Width - 16), 0, 1);
+    private static double FractionAt(Rectangle slider, int x) =>
+        Math.Clamp((double)(x - slider.X - 8) / Math.Max(1, slider.Width - 16), 0, 1);
 
     private void DrawButton(SpriteBatch b, Rectangle rect, string label, bool enabled, bool primary = false)
     {
@@ -754,8 +774,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
             primary && enabled ? Color.White : enabled ? Ink : MutedInk, 0.90f, centered: true);
     }
 
-    private void DrawLabel(SpriteBatch b, string source, Rectangle rect, Color color, float scale = 1, bool centered = false)
-        => text.DrawLabel(b, source, rect, color, scale, centered);
+    private void DrawLabel(SpriteBatch b, string source, Rectangle rect, Color color, float scale = 1, bool centered = false, bool shrinkToFit = false)
+        => text.DrawLabel(b, source, rect, color, scale, centered, shrinkToFit);
 
     private static void FillRounded(SpriteBatch b, Rectangle rect, Color color, int radius)
     {
@@ -791,7 +811,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     private string T(string key) => translations.Get(key).ToString();
 
-    private enum PlayerPage { Home, Search, Playlists, Glow, Particles, Cinematic }
+    private enum PlayerPage { Home, Search, Playlists, Settings }
+    private enum CinematicControl { Mode, EntryAnimation, CutsceneLyrics }
     private enum LibraryView { Search, AccountPlaylists, PlaylistTracks }
     private sealed record LibraryEntry(string Label, MusicSong? Song = null, MusicPlaylist? Playlist = null);
     private sealed record LibraryResult(LibraryEntry[] Entries, string? Error = null);

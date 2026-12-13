@@ -44,7 +44,10 @@ public sealed class ModEntry : Mod
         qqMusic = new MusicService(qqAccount, new QqMusicCatalog(qqWeb, qqAccount, LogWarning));
         var lyrics = new LyricTransition(() => settings.ResolveParticleSeason(Game1.Date.Season));
         IMusicCatalog initialCatalog = settings.Provider == MusicProvider.QqMusic ? qqMusic.Catalog : netEase.Catalog;
-        playback = new MusicPlayback(initialCatalog, settings.AnimateLyrics, lyrics, LogWarning);
+        playback = new MusicPlayback(initialCatalog, settings.AnimateLyrics, lyrics, LogWarning)
+        {
+            Volume = settings.PlaybackVolume
+        };
         renderer = new LyricRenderer(helper.GameContent, LogWarning);
 
         helper.Events.Input.ButtonPressed += OnButtonPressed;
@@ -73,6 +76,17 @@ public sealed class ModEntry : Mod
         if (!Context.IsWorldReady || Context.ScreenId != 0)
             return;
 
+        // Capture before either shortcut can close the menu or toggle cinematic mode.
+        if (Game1.activeClickableMenu is PlayerMenu menu && menu.TryCaptureShortcut(e.Button))
+        {
+            Helper.Input.Suppress(e.Button);
+            return;
+        }
+
+        if (Game1.keyboardDispatcher.Subscriber?.Selected == true &&
+            e.Button.TryGetKeyboard(out _) && e.Button is not (>= SButton.F1 and <= SButton.F24))
+            return;
+
         if (e.Button == config!.OpenMenuKey)
         {
             TogglePlayerMenu(e.Button);
@@ -90,7 +104,7 @@ public sealed class ModEntry : Mod
         }
 
         if (e.Button == config.CinematicModeKey && config.HasCinematicShortcut &&
-            (CanShowCinematic || Game1.activeClickableMenu is PlayerMenu { IsCinematicPage: true }))
+            (CanShowCinematic || Game1.activeClickableMenu is PlayerMenu { CanUseCinematicShortcut: true }))
         {
             Helper.Input.Suppress(e.Button);
             ToggleCinematicMode();
@@ -108,7 +122,8 @@ public sealed class ModEntry : Mod
         {
             Helper.Input.Suppress(button);
             Game1.activeClickableMenu = new PlayerMenu(playback!, renderer!, text!, Helper.Translation, netEase!, qqMusic!, config!,
-                SaveProvider, SaveGlow, SaveParticleStyle, CinematicActive, ToggleCinematicMode, SaveCinematicEntry, LogWarning);
+                SaveProvider, SaveGlow, SaveParticleStyle, SaveVolume, CinematicActive, ToggleCinematicMode, SaveCinematicEntry,
+                SaveHideLyricsDuringCutscenes, SaveShortcuts, LogWarning);
         }
     }
 
@@ -170,8 +185,18 @@ public sealed class ModEntry : Mod
 
     private void OnRenderedWorld(object? sender, RenderedWorldEventArgs e)
     {
-        if (!CinematicActive && Context.IsWorldReady && Context.ScreenId == 0 && Game1.displayFarmer)
-            renderer!.Draw(e.SpriteBatch, Game1.player, playback!.Lyrics, config!.LyricGlow);
+        if (CinematicActive || !Context.IsWorldReady || Context.ScreenId != 0)
+            return;
+
+        if (config!.HideLyricsDuringCutscenes && Game1.eventUp)
+        {
+            // Discard pre-cutscene positions and particle trails, but keep the lyric timeline running.
+            renderer!.ResetWorldPositions();
+            return;
+        }
+
+        if (Game1.displayFarmer)
+            renderer!.Draw(e.SpriteBatch, Game1.player, playback!.Lyrics, config.LyricGlow);
     }
 
     private void OnRendered(object? sender, RenderedEventArgs e)
@@ -192,6 +217,23 @@ public sealed class ModEntry : Mod
         if (!enabled && CinematicActive)
             cinematicEntryElapsedMs = CinematicEntryMs;
         WriteConfig("cinematic entry animation");
+    }
+
+    private void SaveHideLyricsDuringCutscenes(bool hide)
+    {
+        config!.HideLyricsDuringCutscenes = hide;
+        WriteConfig("lyrics during cutscenes");
+    }
+
+    private void SaveVolume(int level)
+    {
+        if (config!.PlaybackVolume == level)
+            return;
+
+        config.MusicMuted = level == 0;
+        if (!config.MusicMuted)
+            config.MusicVolume = level;
+        WriteConfig("music volume");
     }
 
     private void SaveGlow(int level)
@@ -216,15 +258,24 @@ public sealed class ModEntry : Mod
         WriteConfig("lyric particle effect");
     }
 
-    private void WriteConfig(string setting)
+    private bool SaveShortcuts(SButton openMenu, SButton cinematic)
+    {
+        config!.OpenMenuKey = openMenu;
+        config.CinematicModeKey = cinematic;
+        return WriteConfig("shortcuts");
+    }
+
+    private bool WriteConfig(string setting)
     {
         try
         {
             Helper.WriteConfig(config!);
+            return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             LogWarning($"Could not save {setting} ({error.GetType().Name}).");
+            return false;
         }
     }
 
