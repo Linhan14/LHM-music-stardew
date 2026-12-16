@@ -1,3 +1,5 @@
+using System.Globalization;
+using Microsoft.Xna.Framework;
 using StardewModdingAPI;
 using StardewValley;
 
@@ -5,12 +7,33 @@ namespace FloatingLyrics;
 
 internal enum LyricParticleStyle { Default, Spring, Summer, Fall, Winter }
 
+internal readonly record struct LyricStyle(int FontSize, Color TextColor, int Glow, Color GlowColor,
+    int OutlineWidth, Color OutlineColor)
+{
+    public const int MinFontSize = 14;
+    public const int MaxFontSize = 42;
+    public const int MaxOutlineWidth = 4;
+    public static readonly LyricStyle Default = new(23, new Color(255, 246, 222), 4, new Color(255, 148, 45),
+        1, new Color(28, 22, 35));
+
+    public static string Hex(Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+
+    public static Color ParseColor(string? value, Color fallback)
+    {
+        ReadOnlySpan<char> hex = value.AsSpan().Trim();
+        if (hex.StartsWith("#"))
+            hex = hex[1..];
+        return hex.Length == 6 && int.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int rgb)
+            ? new Color(rgb >> 16, (rgb >> 8) & 255, rgb & 255)
+            : fallback;
+    }
+}
+
 internal sealed class ModConfig
 {
     public const int MaxGlow = 8;
     public const SButton DefaultOpenMenuKey = SButton.F8;
     public const SButton DefaultCinematicModeKey = SButton.F9;
-    private int lyricGlow = 4;
     private int musicVolume = 100;
 
     public SButton OpenMenuKey { get; set; } = DefaultOpenMenuKey;
@@ -35,10 +58,42 @@ internal sealed class ModConfig
             : MusicProvider.None;
     }
 
+    internal LyricStyle Style { get; set; } = LyricStyle.Default;
+
+    public int LyricFontSize
+    {
+        get => Style.FontSize;
+        set => Style = Style with { FontSize = Math.Clamp(value, LyricStyle.MinFontSize, LyricStyle.MaxFontSize) };
+    }
+
+    public string LyricFontColor
+    {
+        get => LyricStyle.Hex(Style.TextColor);
+        set => Style = Style with { TextColor = LyricStyle.ParseColor(value, LyricStyle.Default.TextColor) };
+    }
+
     public int LyricGlow
     {
-        get => lyricGlow;
-        set => lyricGlow = Math.Clamp(value, 0, MaxGlow);
+        get => Style.Glow;
+        set => Style = Style with { Glow = Math.Clamp(value, 0, MaxGlow) };
+    }
+
+    public string LyricGlowColor
+    {
+        get => LyricStyle.Hex(Style.GlowColor);
+        set => Style = Style with { GlowColor = LyricStyle.ParseColor(value, LyricStyle.Default.GlowColor) };
+    }
+
+    public int LyricOutlineWidth
+    {
+        get => Style.OutlineWidth;
+        set => Style = Style with { OutlineWidth = Math.Clamp(value, 0, LyricStyle.MaxOutlineWidth) };
+    }
+
+    public string LyricOutlineColor
+    {
+        get => LyricStyle.Hex(Style.OutlineColor);
+        set => Style = Style with { OutlineColor = LyricStyle.ParseColor(value, LyricStyle.Default.OutlineColor) };
     }
 
     public string LyricParticleEffect

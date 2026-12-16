@@ -6,11 +6,11 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu
 {
-    private enum SettingsGroup { Glow, Particles, Cinematic, Shortcuts }
+    private enum SettingsGroup { Style, Particles, Cinematic, Shortcuts }
 
     private static readonly (string Title, string ShortTitle, MenuIcon Icon)[] SettingsGroups =
     {
-        ("nav.glow", "settings.glow", MenuIcon.Glow),
+        ("style.title", "settings.style", MenuIcon.Glow),
         ("nav.particles", "settings.particles", MenuIcon.Leaf),
         ("nav.cinematic", "settings.cinematic", MenuIcon.Cinematic),
         ("shortcuts.title", "settings.shortcuts", MenuIcon.Keyboard)
@@ -20,7 +20,7 @@ internal sealed partial class PlayerMenu
     private SettingsGroup settingsGroup;
     private bool compactSettings;
     private Rectangle settingsTitle;
-    private Rectangle glowArea;
+    private Rectangle styleArea;
     private Rectangle particleArea;
     private Rectangle cinematicArea;
     private Rectangle shortcutArea;
@@ -52,18 +52,22 @@ internal sealed partial class PlayerMenu
             return;
 
         CancelShortcutEdit();
+        CloseColorPicker();
         EndParticlePreview();
         page = browsePage;
     }
 
     private void FocusSettingsGroup(SettingsGroup group)
     {
+        if (group != SettingsGroup.Style)
+            CloseColorPicker();
         if (group != SettingsGroup.Shortcuts)
             CancelShortcutEdit();
         if (group != SettingsGroup.Particles)
             EndParticlePreview();
         if (settingsGroup != group)
         {
+            styleFocus = StyleControl.Glow;
             cinematicFocus = CinematicControl.Mode;
             particleFocus = (int)config.ParticleStyle;
             shortcutFocus = Shortcut.Player;
@@ -89,7 +93,7 @@ internal sealed partial class PlayerMenu
             int tabWidth = (settingsTitle.Width - 4 * (groupTabs.Length - 1)) / groupTabs.Length;
             for (int i = 0; i < groupTabs.Length; i++)
                 groupTabs[i] = new Rectangle(settingsTitle.X + i * (tabWidth + 4), settingsTitle.Center.Y - 17, tabWidth, 34);
-            glowArea = particleArea = cinematicArea = shortcutArea = body;
+            styleArea = particleArea = cinematicArea = shortcutArea = body;
             settingsRowHeight = Math.Clamp((body.Height - 36) / 3, 20, 38);
         }
         else
@@ -101,13 +105,15 @@ internal sealed partial class PlayerMenu
             int halfHeight = (body.Height - sectionGap) / 2;
             settingsRowHeight = Math.Min(38, (halfHeight - 36) / 3);
             int particleHeight = 2 * settingsRowHeight + 30;
-            glowArea = new Rectangle(body.X, body.Y, columnWidth, body.Height - particleHeight - sectionGap);
+            styleArea = new Rectangle(body.X, body.Y, columnWidth, body.Height - particleHeight - sectionGap);
             particleArea = new Rectangle(body.X, body.Bottom - particleHeight, columnWidth, particleHeight);
             cinematicArea = new Rectangle(right, body.Y, columnWidth, halfHeight);
             shortcutArea = new Rectangle(right, body.Bottom - halfHeight, columnWidth, halfHeight);
         }
 
-        LayoutLyricSettings();
+        FinishColorDrag();
+        LayoutStyle();
+        LayoutParticles();
         LayoutSettingRows(cinematicArea, out cinematicAction, out cinematicShortcut, out cinematicEntrySetting, out cutsceneLyricsSetting);
         LayoutSettingRows(shortcutArea, out resetShortcuts, out shortcutHint, out playerShortcutRow, out cinematicShortcutRow);
     }
@@ -135,10 +141,10 @@ internal sealed partial class PlayerMenu
             }
         }
 
-        if (IsGroupVisible(SettingsGroup.Glow) && glowArea.Contains(x, y))
+        if (IsGroupVisible(SettingsGroup.Style) && styleArea.Contains(x, y))
         {
-            FocusSettingsGroup(SettingsGroup.Glow);
-            ClickGlow(x, y);
+            FocusSettingsGroup(SettingsGroup.Style);
+            ClickStyle(x, y);
         }
         else if (IsGroupVisible(SettingsGroup.Particles) && particleArea.Contains(x, y))
         {
@@ -164,6 +170,11 @@ internal sealed partial class PlayerMenu
 
     private bool HandleSettingsKey(Keys key)
     {
+        if (editingColor.HasValue)
+        {
+            HandleColorKey(key);
+            return true;
+        }
         if (editingShortcut.HasValue)
         {
             if (key == Keys.Escape)
@@ -177,7 +188,7 @@ internal sealed partial class PlayerMenu
         }
         if (key is Keys.G or Keys.P)
         {
-            SettingsGroup group = key == Keys.G ? SettingsGroup.Glow : SettingsGroup.Particles;
+            SettingsGroup group = key == Keys.G ? SettingsGroup.Style : SettingsGroup.Particles;
             if (settingsGroup == group)
                 CloseSettings();
             else
@@ -194,8 +205,8 @@ internal sealed partial class PlayerMenu
                 FocusSettingsGroup((SettingsGroup)(((int)settingsGroup + 1) % SettingsGroups.Length));
             return true;
         }
-        if (settingsGroup == SettingsGroup.Glow)
-            return HandleGlowKey(key);
+        if (settingsGroup == SettingsGroup.Style)
+            return HandleStyleKey(key);
         if (settingsGroup == SettingsGroup.Particles)
             return HandleParticleKey(key);
         if (key != Keys.Enter)
@@ -226,19 +237,18 @@ internal sealed partial class PlayerMenu
         else
         {
             DrawLabel(b, T("nav.settings"), settingsTitle, Ink, 1.18f);
-            Fill(b, new Rectangle((glowArea.Right + cinematicArea.Left) / 2, glowArea.Top, 1, particleArea.Bottom - glowArea.Top), RowLine);
-            Fill(b, new Rectangle(glowArea.X, glowArea.Bottom + 10, glowArea.Width, 1), RowLine);
+            Fill(b, new Rectangle((styleArea.Right + cinematicArea.Left) / 2, styleArea.Top, 1, particleArea.Bottom - styleArea.Top), RowLine);
+            Fill(b, new Rectangle(styleArea.X, styleArea.Bottom + 10, styleArea.Width, 1), RowLine);
             Fill(b, new Rectangle(cinematicArea.X, cinematicArea.Bottom + 10, cinematicArea.Width, 1), RowLine);
-            DrawGroupTitle(b, SettingsGroup.Glow, glowArea, glowStrength);
             DrawGroupTitle(b, SettingsGroup.Particles, particleArea, particlePreviewButton);
             DrawGroupTitle(b, SettingsGroup.Cinematic, cinematicArea, cinematicAction);
             DrawGroupTitle(b, SettingsGroup.Shortcuts, shortcutArea, resetShortcuts);
         }
 
-        if (IsGroupVisible(SettingsGroup.Glow) || IsGroupVisible(SettingsGroup.Particles))
+        if (IsGroupVisible(SettingsGroup.Style) || IsGroupVisible(SettingsGroup.Particles))
             DrawSettingsSample(b, previewSeason);
-        if (IsGroupVisible(SettingsGroup.Glow))
-            DrawGlow(b);
+        if (IsGroupVisible(SettingsGroup.Style))
+            DrawStyle(b);
         if (IsGroupVisible(SettingsGroup.Particles))
             DrawParticles(b);
         if (IsGroupVisible(SettingsGroup.Cinematic))

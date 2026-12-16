@@ -11,6 +11,9 @@ internal sealed class MusicPlayback : IDisposable
     private CancellationTokenSource? lifetime;
     private Task<OpenResult>? opening;
     private Task<LrcTimeline>? lyricsRequest;
+    private LrcTimeline? sourceLyrics;
+    private Task<LrcTimeline>? layoutRequest;
+    private LyricLayout? requestedLayout;
     private MusicAudioTrack? audio;
     private long? seekTarget;
     private LrcTimeline timeline = LrcTimeline.Empty;
@@ -138,7 +141,7 @@ internal sealed class MusicPlayback : IDisposable
         }
     }
 
-    public void Update(double elapsedMs, int lyricWidth, bool preferJapanese, bool cinematicMode)
+    public void Update(double elapsedMs, LyricLayout layout, bool cinematicMode)
     {
         if (!cinematicMode)
             Lyrics.CancelCinematicDissolve();
@@ -162,7 +165,7 @@ internal sealed class MusicPlayback : IDisposable
                 audio.Play();
                 Status = PlaybackStatus.Playing;
                 failedOpenings = 0;
-                lyricsRequest = FetchLyricsAsync(Song!, lyricWidth, DurationMs, preferJapanese, lifetime!.Token);
+                lyricsRequest = FetchLyricsAsync(Song!, lifetime!.Token);
             }
 
             if (audio is null)
@@ -170,7 +173,7 @@ internal sealed class MusicPlayback : IDisposable
 
             if (lyricsRequest is { IsCompletedSuccessfully: true } loaded)
             {
-                timeline = loaded.Result;
+                sourceLyrics = loaded.Result;
                 lyricsRequest = null;
             }
 
@@ -195,8 +198,9 @@ internal sealed class MusicPlayback : IDisposable
             }
 
             PositionMs = audio.PositionMs;
+            bool reflowed = UpdateLyricLayout(layout);
             LyricCue? cue = timeline.At(PositionMs, out long? nextChangeMs);
-            Lyrics.SetLine(cue, instant: snap || !animateLyrics);
+            Lyrics.SetLine(cue, instant: snap || reflowed || !animateLyrics);
             if (cinematicMode && animateLyrics)
                 Lyrics.UpdateCinematicDissolve(PositionMs, Math.Min(nextChangeMs ?? DurationMs, DurationMs));
         }
@@ -268,12 +272,11 @@ internal sealed class MusicPlayback : IDisposable
         }
     }
 
-    private async Task<LrcTimeline> FetchLyricsAsync(MusicSong song, int width, long duration, bool preferJapanese, CancellationToken token)
+    private async Task<LrcTimeline> FetchLyricsAsync(MusicSong song, CancellationToken token)
     {
         try
         {
-            LrcTimeline fetched = await catalog.GetLyricsAsync(song, token).ConfigureAwait(false);
-            return fetched.WithSingleLines(width, duration, preferJapanese, token);
+            return await catalog.GetLyricsAsync(song, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { return LrcTimeline.Empty; }
         catch (Exception error)
@@ -281,6 +284,42 @@ internal sealed class MusicPlayback : IDisposable
             warn($"Could not load music lyrics ({error.GetType().Name}).");
             return LrcTimeline.Empty;
         }
+    }
+
+    // Keep the original cues. While resizing, only run one measurement pass at a time
+    // and discard its result if the requested layout has already changed.
+    private bool UpdateLyricLayout(LyricLayout layout)
+    {
+        if (sourceLyrics is not { } source || layoutRequest is { IsCompleted: false })
+            return false;
+
+        if (layoutRequest is { } ready)
+        {
+            layoutRequest = null;
+            if (requestedLayout == layout)
+            {
+                bool replacing = timeline != LrcTimeline.Empty;
+                timeline = ready.Result;
+                return replacing;
+            }
+        }
+        if (requestedLayout == layout)
+            return false;
+
+        requestedLayout = layout;
+        long duration = DurationMs;
+        CancellationToken token = lifetime!.Token;
+        layoutRequest = Task.Run(() =>
+        {
+            try { return source.WithSingleLines(layout, duration, token); }
+            catch (OperationCanceledException) { return LrcTimeline.Empty; }
+            catch (Exception error)
+            {
+                warn($"Could not lay out music lyrics ({error.GetType().Name}).");
+                return LrcTimeline.Empty;
+            }
+        });
+        return false;
     }
 
     private void EndSong()
@@ -350,6 +389,9 @@ internal sealed class MusicPlayback : IDisposable
         audio = null;
         seekTarget = null;
         lyricsRequest = null;
+        sourceLyrics = null;
+        layoutRequest = null;
+        requestedLayout = null;
         timeline = LrcTimeline.Empty;
     }
 

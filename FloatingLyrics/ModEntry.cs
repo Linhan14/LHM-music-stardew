@@ -76,14 +76,15 @@ public sealed class ModEntry : Mod
         if (!Context.IsWorldReady || Context.ScreenId != 0)
             return;
 
-        // Capture before either shortcut can close the menu or toggle cinematic mode.
-        if (Game1.activeClickableMenu is PlayerMenu menu && menu.TryCaptureShortcut(e.Button))
+        // Capture edits before player shortcuts and the game's number-row bindings.
+        if (Game1.activeClickableMenu is PlayerMenu menu &&
+            (menu.TryCaptureShortcut(e.Button) || menu.TryCaptureColorInput(e.Button)))
         {
             Helper.Input.Suppress(e.Button);
             return;
         }
 
-        if (Game1.keyboardDispatcher.Subscriber?.Selected == true &&
+        if ((Game1.keyboardDispatcher.Subscriber?.Selected == true || Game1.activeClickableMenu is PlayerMenu { EditingColorValue: true }) &&
             e.Button.TryGetKeyboard(out _) && e.Button is not (>= SButton.F1 and <= SButton.F24))
             return;
 
@@ -122,7 +123,7 @@ public sealed class ModEntry : Mod
         {
             Helper.Input.Suppress(button);
             Game1.activeClickableMenu = new PlayerMenu(playback!, renderer!, text!, Helper.Translation, netEase!, qqMusic!, config!,
-                SaveProvider, SaveGlow, SaveParticleStyle, SaveVolume, CinematicActive, ToggleCinematicMode, SaveCinematicEntry,
+                SaveProvider, SaveStyle, SaveParticleStyle, SaveVolume, CinematicActive, ToggleCinematicMode, SaveCinematicEntry,
                 SaveHideLyricsDuringCutscenes, SaveShortcuts, LogWarning);
         }
     }
@@ -166,7 +167,8 @@ public sealed class ModEntry : Mod
                 Game1.displayHUD = false;
                 cinematicEntryElapsedMs = Math.Min(CinematicEntryMs, cinematicEntryElapsedMs + (float)elapsedMs);
             }
-            playback!.Update(elapsedMs, LyricRenderer.LineWidth(Game1.viewport.Width), preferJapanese, CinematicActive);
+            var layout = new LyricLayout(LyricRenderer.LineWidth(Game1.viewport.Width), config!.Style.FontSize, preferJapanese);
+            playback!.Update(elapsedMs, layout, CinematicActive);
             renderer!.Update(Game1.player, playback.Lyrics, elapsedMs);
             text!.TrimCache();
         }
@@ -196,7 +198,7 @@ public sealed class ModEntry : Mod
         }
 
         if (Game1.displayFarmer)
-            renderer!.Draw(e.SpriteBatch, Game1.player, playback!.Lyrics, config.LyricGlow);
+            renderer!.Draw(e.SpriteBatch, Game1.player, playback!.Lyrics, config.Style);
     }
 
     private void OnRendered(object? sender, RenderedEventArgs e)
@@ -206,7 +208,7 @@ public sealed class ModEntry : Mod
             int screenHeight = Context.IsSplitScreen
                 ? Game1.game1.localMultiplayerWindow.Height
                 : e.SpriteBatch.GraphicsDevice.PresentationParameters.BackBufferHeight;
-            renderer!.DrawCinematic(e.SpriteBatch, playback!.Lyrics, config!.LyricGlow, screenHeight,
+            renderer!.DrawCinematic(e.SpriteBatch, playback!.Lyrics, config!.Style, screenHeight,
                 cinematicEntryElapsedMs / CinematicEntryMs);
         }
     }
@@ -236,12 +238,14 @@ public sealed class ModEntry : Mod
         WriteConfig("music volume");
     }
 
-    private void SaveGlow(int level)
+    private void SaveStyle(LyricStyle style)
     {
-        if (config!.LyricGlow == level)
+        if (config!.Style == style)
             return;
-        config.LyricGlow = level;
-        WriteConfig("lyric glow");
+        if (config.Style.FontSize != style.FontSize || config.Style.OutlineWidth != style.OutlineWidth)
+            renderer!.Clear();
+        config.Style = style;
+        WriteConfig("lyric style");
     }
 
     private void SaveProvider(MusicProvider provider)

@@ -12,81 +12,48 @@ internal sealed partial class PlayerMenu
     private static readonly Color SampleBackground = new(44, 48, 68);
     private readonly LyricRenderer renderer;
     private readonly Action<LyricParticleStyle> saveParticleStyle;
-    private readonly Rectangle[] glowChoices = new Rectangle[ModConfig.MaxGlow + 1];
     private readonly Rectangle[] particleChoices = new Rectangle[ParticleLabels.Length];
-    private Rectangle sampleStage;
-    private Rectangle glowStrength;
+    private Rectangle particleStage;
     private Rectangle particleDescription;
     private Rectangle particlePreviewButton;
     private LyricRenderer.LyricVisual? sampleVisual;
-    private int sampleWidth;
+    private int sampleFontSize;
+    private int sampleOutlineWidth;
     private string? sampleText;
     private int particleFocus;
     private Season? previewSeason;
     private float previewElapsed;
 
-    private void LayoutLyricSettings()
+    private void LayoutParticles()
     {
         int actionWidth = Math.Min(156, particleArea.Width / 2);
         int height = settingsRowHeight;
         if (compactSettings)
         {
-            int glowColumns = glowArea.Width >= 266 ? glowChoices.Length : 5;
             int particleColumns = particleArea.Width >= 310 ? particleChoices.Length : 3;
             int rows = particleColumns == particleChoices.Length ? 1 : 2;
-            height = Math.Clamp((glowArea.Height - 36) / (rows + 1) - 5, 18, height);
-            int stageHeight = Math.Clamp(glowArea.Height - (rows + 1) * (height + 5), 22, 132);
-            sampleStage = new Rectangle(glowArea.X, glowArea.Y, glowArea.Width, stageHeight);
-            glowStrength = new Rectangle(glowArea.X, sampleStage.Bottom + 5, glowArea.Width, height);
-            particlePreviewButton = new Rectangle(particleArea.Right - actionWidth, glowStrength.Y, actionWidth, height);
-            particleDescription = new Rectangle(particleArea.X, glowStrength.Y, particleArea.Width - actionWidth - 6, height);
-            LayoutChoices(glowChoices, glowArea, glowColumns, glowStrength.Bottom + 5, height);
+            height = Math.Clamp((particleArea.Height - 36) / (rows + 1) - 5, 18, height);
+            int stageHeight = Math.Clamp(particleArea.Height - (rows + 1) * (height + 5), 22, 132);
+            particleStage = new Rectangle(particleArea.X, particleArea.Y, particleArea.Width, stageHeight);
+            particlePreviewButton = new Rectangle(particleArea.Right - actionWidth, particleStage.Bottom + 5, actionWidth, height);
+            particleDescription = new Rectangle(particleArea.X, particlePreviewButton.Y, particleArea.Width - actionWidth - 6, height);
             LayoutChoices(particleChoices, particleArea, particleColumns, particlePreviewButton.Bottom + 5, height);
             return;
         }
 
-        glowStrength = new Rectangle(glowArea.Right - actionWidth, glowArea.Y, actionWidth, height);
-        sampleStage = new Rectangle(glowArea.X, glowStrength.Bottom + 6, glowArea.Width, glowArea.Height - 2 * height - 14);
-        LayoutChoices(glowChoices, glowArea, glowChoices.Length, glowArea.Bottom - height, height);
         particlePreviewButton = new Rectangle(particleArea.Right - actionWidth, particleArea.Y, actionWidth, height);
         particleDescription = new Rectangle(particleArea.X, particlePreviewButton.Bottom + 2, particleArea.Width, 24);
         LayoutChoices(particleChoices, particleArea, particleChoices.Length, particleArea.Bottom - height, height);
     }
 
-    private static void LayoutChoices(Rectangle[] choices, Rectangle area, int columns, int top, int buttonHeight)
+    private static void LayoutChoices(Rectangle[] choices, Rectangle area, int columns, int top, int buttonHeight, int gap = 4)
     {
-        const int gap = 4;
         for (int index = 0; index < choices.Length; index++)
         {
             int column = index % columns;
             int left = column * (area.Width + gap) / columns;
             int right = (column + 1) * (area.Width + gap) / columns - gap;
             choices[index] = new Rectangle(area.X + left, top + index / columns * (buttonHeight + gap), right - left, buttonHeight);
-        }
-    }
-
-    private void ClickGlow(int x, int y)
-    {
-        for (int level = 0; level < glowChoices.Length; level++)
-        {
-            if (glowChoices[level].Contains(x, y))
-            {
-                saveGlow(level);
-                return;
-            }
-        }
-    }
-
-    private bool HandleGlowKey(Keys key)
-    {
-        switch (key)
-        {
-            case Keys.Enter: CloseSettings(); return true;
-            case Keys.Left: saveGlow(Math.Max(0, config.LyricGlow - 1)); return true;
-            case Keys.Right: saveGlow(Math.Min(ModConfig.MaxGlow, config.LyricGlow + 1)); return true;
-            case Keys.Home: saveGlow(0); return true;
-            case Keys.End: saveGlow(ModConfig.MaxGlow); return true;
-            default: return false;
         }
     }
 
@@ -141,14 +108,6 @@ internal sealed partial class PlayerMenu
 
     private void EndParticlePreview() => previewSeason = null;
 
-    private void DrawGlow(SpriteBatch b)
-    {
-        string strength = translations.Get("glow.strength", new { level = config.LyricGlow }).ToString();
-        DrawLabel(b, strength, glowStrength, MutedInk, 0.86f, centered: !compactSettings);
-        for (int level = 0; level < glowChoices.Length; level++)
-            DrawSettingChoice(b, glowChoices[level], level.ToString(), config.LyricGlow == level);
-    }
-
     private void DrawParticles(SpriteBatch b)
     {
         int style = (int)config.ParticleStyle;
@@ -176,31 +135,36 @@ internal sealed partial class PlayerMenu
             DrawStroke(b, check, check + new Vector2(6, -6), AccentHover);
             interior.Width -= 16;
         }
-        DrawLabel(b, label, interior, selected ? AccentHover : Ink, 0.89f, centered: true, shrinkToFit: true);
+        float scale = Math.Clamp(button.Height / 28f, 0.65f, 0.89f);
+        DrawLabel(b, label, interior, selected ? AccentHover : Ink, scale, centered: true, shrinkToFit: true);
     }
 
     private void DrawSettingsSample(SpriteBatch b, Season? season)
     {
-        FillRounded(b, sampleStage, SampleBackground, 10);
-        float effectScale = Math.Min(1, Math.Min(sampleStage.Height / 155f, sampleStage.Width / 340f));
-        int width = Math.Clamp(sampleStage.Width - (int)(2 * (16 + 60 * effectScale)), 1, 350);
-        string example = T("glow.example");
-        if (sampleVisual is null || sampleWidth != width || sampleText != example)
+        Rectangle stage = compactSettings && settingsGroup == SettingsGroup.Particles ? particleStage : styleStage;
+        FillRounded(b, stage, SampleBackground, 10);
+        LyricStyle style = PreviewStyle;
+        string example = T("style.example");
+        if (sampleVisual is null || sampleFontSize != style.FontSize || sampleOutlineWidth != style.OutlineWidth || sampleText != example)
         {
             ReleaseSettingsPreview();
-            TextMask mask = TextRasterizer.Render(example, width, TextRasterizer.LyricPixelSize);
-            sampleVisual = new LyricRenderer.LyricVisual(b.GraphicsDevice, mask, 0);
-            sampleWidth = width;
+            TextMask mask = TextRasterizer.Render(example, 500, style.FontSize);
+            sampleVisual = new LyricRenderer.LyricVisual(b.GraphicsDevice, mask, 0, style.OutlineWidth);
+            sampleFontSize = style.FontSize;
+            sampleOutlineWidth = style.OutlineWidth;
             sampleText = example;
         }
 
-        var center = new Vector2(sampleStage.Center.X, sampleStage.Y + sampleStage.Height * 0.39f);
-        float scale = Math.Min(1, sampleStage.Height / 67f);
-        const float rotation = -0.075f;
+        var center = new Vector2(stage.Center.X, stage.Y + stage.Height * (season.HasValue ? 0.39f : 0.5f));
+        float effectScale = Math.Min(1, Math.Min(stage.Height / 155f, stage.Width / 340f));
+        float rotation = season.HasValue ? -0.075f : 0;
+        float margin = season.HasValue ? 100 * effectScale : 8;
+        float scale = Math.Clamp(Math.Min((stage.Width - margin) / sampleVisual.Size.X,
+            (stage.Height - 4) / (sampleVisual.Size.Y + sampleVisual.Size.X * Math.Abs(rotation))), 0, 1);
         if (season is { } selected)
-            sampleVisual.DrawDissolve(renderer, b, center, rotation, scale, 0, selected, previewElapsed, 1, config.LyricGlow, effectScale);
+            sampleVisual.DrawDissolve(renderer, b, center, rotation, scale, 0, selected, previewElapsed, 1, style, effectScale);
         else
-            sampleVisual.Draw(b, center, rotation, 1, config.LyricGlow, scale);
+            sampleVisual.Draw(b, center, rotation, 1, style, scale);
     }
 
     private void ReleaseSettingsPreview()

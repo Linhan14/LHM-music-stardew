@@ -15,7 +15,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private readonly GameText text;
     private readonly ITranslationHelper translations;
     private readonly ModConfig config;
-    private readonly Action<int> saveGlow;
+    private readonly Action<LyricStyle> saveStyle;
     private readonly Action<int> saveVolume;
     private readonly bool cinematicActive;
     private readonly Action toggleCinematicMode;
@@ -54,7 +54,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         IsGroupVisible(SettingsGroup.Cinematic);
 
     public PlayerMenu(MusicPlayback playback, LyricRenderer renderer, GameText text, ITranslationHelper translations, MusicService netEase,
-        MusicService qqMusic, ModConfig config, Action<MusicProvider> saveProvider, Action<int> saveGlow,
+        MusicService qqMusic, ModConfig config, Action<MusicProvider> saveProvider, Action<LyricStyle> saveStyle,
         Action<LyricParticleStyle> saveParticleStyle, Action<int> saveVolume, bool cinematicActive, Action toggleCinematicMode,
         Action<bool> saveCinematicEntry, Action<bool> saveHideLyricsDuringCutscenes,
         Func<SButton, SButton, bool> saveShortcuts, Action<string> warn)
@@ -67,7 +67,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         this.qqMusic = qqMusic;
         this.config = config;
         this.saveProvider = saveProvider;
-        this.saveGlow = saveGlow;
+        this.saveStyle = saveStyle;
         this.saveVolume = saveVolume;
         this.saveParticleStyle = saveParticleStyle;
         this.cinematicActive = cinematicActive;
@@ -94,6 +94,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void receiveLeftClick(int x, int y, bool playSound = true)
     {
+        if (EditingColorValue && !styleArea.Contains(x, y))
+            FinishColorInput();
         if (editingShortcut.HasValue && !playerShortcutRow.Contains(x, y) && !cinematicShortcutRow.Contains(x, y))
             CancelShortcutEdit();
         if (close.Contains(x, y))
@@ -140,7 +142,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         }
         if (settingsTab.Contains(x, y))
         {
-            OpenSettings(page == PlayerPage.Settings ? settingsGroup : SettingsGroup.Glow);
+            OpenSettings(page == PlayerPage.Settings ? settingsGroup : SettingsGroup.Style);
             return;
         }
         if (!accountOpen && page == PlayerPage.Search && searchField.Contains(x, y) && (!queueOpen || !queuePanel.Contains(x, y)))
@@ -190,7 +192,9 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void leftClickHeld(int x, int y)
     {
-        if (draggingVolume)
+        if (draggingColor)
+            PreviewColorAt(x);
+        else if (draggingVolume)
             SetVolumeAt(x);
         else if (dragPosition.HasValue)
             dragPosition = FractionAt(progress, x);
@@ -198,6 +202,12 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void releaseLeftClick(int x, int y)
     {
+        if (draggingColor)
+        {
+            PreviewColorAt(x);
+            FinishColorDrag();
+            return;
+        }
         if (draggingVolume)
         {
             SetVolumeAt(x);
@@ -213,6 +223,12 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void receiveScrollWheelAction(int direction)
     {
+        if (page == PlayerPage.Settings && !queueOpen && (!ShowSidebar || !accountOpen) &&
+            IsGroupVisible(SettingsGroup.Style) && styleArea.Contains(hover) && !draggingVolume && !dragPosition.HasValue)
+        {
+            ScrollStyle(Math.Sign(direction));
+            return;
+        }
         if (!ShowSidebar || draggingVolume || dragPosition.HasValue)
             return;
         if (volumeButton.Contains(hover) || volumeSlider.Contains(hover))
@@ -278,7 +294,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
             case Keys.Down when IsLibraryPage: MoveSelection(1); break;
             case Keys.Enter when IsLibraryPage: UseSelected(); break;
             case Keys.F5 when IsLibraryPage: RefreshLibrary(); break;
-            case Keys.G: OpenSettings(SettingsGroup.Glow); break;
+            case Keys.G: OpenSettings(SettingsGroup.Style); break;
             case Keys.P: OpenSettings(SettingsGroup.Particles); break;
             case Keys.L: OpenAccountPanel(); break;
             case Keys.Back when page == PlayerPage.Playlists && view == LibraryView.PlaylistTracks: ShowAccountPlaylists(); break;
@@ -350,6 +366,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     protected override void cleanupBeforeExit()
     {
+        FinishColorInput();
+        FinishColorDrag();
         FinishVolumeDrag();
         ReleaseSearchFocus();
         CancelRequest();

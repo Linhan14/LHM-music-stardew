@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 namespace FloatingLyrics;
 
 internal readonly record struct LyricCue(long StartMs, string Text, bool OnLeft, string? FontFamily = null);
+internal readonly record struct LyricLayout(int Width, int FontSize, bool PreferJapanese);
 
 internal sealed class LrcTimeline
 {
@@ -81,14 +82,14 @@ internal sealed class LrcTimeline
         return low == 0 || lines[low - 1].Text.Length == 0 ? null : lines[low - 1];
     }
 
-    public LrcTimeline WithSingleLines(int maxWidth, long durationMs, bool preferJapanese, CancellationToken cancellationToken)
+    public LrcTimeline WithSingleLines(LyricLayout settings, long durationMs, CancellationToken cancellationToken)
     {
         if (lines.Length == 0)
             return this;
 
         const long maxTimePerPart = 2_000;
         const long maxTimePerTextElement = 750;
-        using var layout = new TextRasterizer.LineLayout(TextRasterizer.LyricPixelSize);
+        using var layout = new TextRasterizer.LineLayout(settings.FontSize);
         var result = new List<LyricCue>(lines.Length);
         bool onLeft = true;
         for (int i = 0; i < lines.Length; i++)
@@ -101,7 +102,7 @@ internal sealed class LrcTimeline
                 continue;
             }
 
-            var (family, parts) = layout.Split(line.Text, maxWidth, preferJapanese);
+            var (family, parts) = layout.Split(line.Text, settings.Width, settings.PreferJapanese);
             long end = i + 1 < lines.Length ? lines[i + 1].StartMs : Math.Max(durationMs, line.StartMs + 1);
             long interval = end - line.StartMs;
             long equalTimeBudget = maxTimePerPart * parts.Count;

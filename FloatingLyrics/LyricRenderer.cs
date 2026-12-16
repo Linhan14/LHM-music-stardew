@@ -48,7 +48,7 @@ internal sealed class LyricRenderer : IDisposable
         return Math.Clamp(available, 80, MaxWidth);
     }
 
-    public void Draw(SpriteBatch batch, Farmer farmer, LyricTransition transition, int glowLevel)
+    public void Draw(SpriteBatch batch, Farmer farmer, LyricTransition transition, LyricStyle style)
     {
         var viewport = Game1.viewport;
         if (viewport.Width < 160 || viewport.Height < 120)
@@ -62,7 +62,7 @@ internal sealed class LyricRenderer : IDisposable
             {
                 visuals[tail.Appearance].DrawDissolve(this, batch, caption.Motion.Position - viewportOrigin,
                     caption.Motion.Rotation, caption.Scale, caption.Motion.OnLeft ? -21 : 21,
-                    tail.ParticleSeason, tail.AgeMs, tail.Opacity, glowLevel, 1);
+                    tail.ParticleSeason, tail.AgeMs, tail.Opacity, style, 1);
             }
         }
         if (transition.Active is not { } appearance || transition.Opacity <= 0)
@@ -75,7 +75,7 @@ internal sealed class LyricRenderer : IDisposable
             if (anchor.X < 0 || anchor.X > viewport.Width || anchor.Y < 0 || anchor.Y > viewport.Height)
                 return;
 
-            Vector2 size = GetVisual(batch.GraphicsDevice, appearance).Size;
+            Vector2 size = GetVisual(batch.GraphicsDevice, appearance, style).Size;
             float scale = Math.Min(1, (LineWidth(viewport.Width) + 2 * TextMask.Padding) / size.X);
             var (center, rotation) = PositionCaption(anchor, size.X * scale, size.Y * scale, viewport.Width, viewport.Height, appearance.Cue.OnLeft);
             var motion = new CaptionMotion(viewportOrigin + center, feet, rotation);
@@ -83,10 +83,10 @@ internal sealed class LyricRenderer : IDisposable
             captions.Add(appearance, active);
         }
         if (ReferenceEquals(active.Location, location))
-            visuals[appearance].Draw(batch, active.Motion.Position - viewportOrigin, active.Motion.Rotation, transition.Opacity, glowLevel, active.Scale);
+            visuals[appearance].Draw(batch, active.Motion.Position - viewportOrigin, active.Motion.Rotation, transition.Opacity, style, active.Scale);
     }
 
-    public void DrawCinematic(SpriteBatch batch, LyricTransition transition, int glowLevel, int screenHeight, float entryProgress)
+    public void DrawCinematic(SpriteBatch batch, LyricTransition transition, LyricStyle style, int screenHeight, float entryProgress)
     {
         Viewport view = batch.GraphicsDevice.Viewport;
         if (view.Width < 64 || view.Height < 48)
@@ -95,7 +95,8 @@ internal sealed class LyricRenderer : IDisposable
         // The game can scale this render target before presenting it to the player.
         float screenToTargetScale = screenHeight > 0 ? view.Height / (float)screenHeight : 1;
         int letterboxHeight = (int)MathF.Round((view.Height - view.Width / CinematicAspectRatio) / 2);
-        int minimumBarHeight = Math.Clamp((int)MathF.Round(CinematicBarMinHeight * screenToTargetScale), 1, view.Height / 5);
+        int textBarHeight = CinematicBarMinHeight + 2 * Math.Max(0, style.FontSize - LyricStyle.Default.FontSize);
+        int minimumBarHeight = Math.Clamp((int)MathF.Round(textBarHeight * screenToTargetScale), 1, view.Height / 5);
         int targetBarHeight = Math.Max(letterboxHeight, minimumBarHeight);
         int barHeight = (int)MathF.Round(targetBarHeight * LyricTransition.Ease(entryProgress));
         if (barHeight == 0)
@@ -121,15 +122,15 @@ internal sealed class LyricRenderer : IDisposable
             DrawCinematicDissolve(earlyDissolve, drawText: true);
         else if (transition.Active is { } appearance && transition.Opacity > 0)
         {
-            LyricVisual visual = GetVisual(batch.GraphicsDevice, appearance);
-            visual.Draw(batch, center, 0, transition.Opacity, glowLevel, FitCinematicText(visual));
+            LyricVisual visual = GetVisual(batch.GraphicsDevice, appearance, style);
+            visual.Draw(batch, center, 0, transition.Opacity, style, FitCinematicText(visual));
         }
 
         void DrawCinematicDissolve(LyricTransition.Dissolve tail, bool drawText)
         {
-            LyricVisual visual = GetVisual(batch.GraphicsDevice, tail.Appearance);
+            LyricVisual visual = GetVisual(batch.GraphicsDevice, tail.Appearance, style);
             visual.DrawDissolve(this, batch, center, 0, FitCinematicText(visual),
-                tail.Appearance.Cue.OnLeft ? -21 : 21, tail.ParticleSeason, tail.AgeMs, tail.Opacity, glowLevel,
+                tail.Appearance.Cue.OnLeft ? -21 : 21, tail.ParticleSeason, tail.AgeMs, tail.Opacity, style,
                 effectScale: 1, drawText: drawText);
         }
 
@@ -137,12 +138,12 @@ internal sealed class LyricRenderer : IDisposable
             Math.Min(screenToTargetScale, Math.Min(available.X / visual.Size.X, available.Y / visual.Size.Y));
     }
 
-    private LyricVisual GetVisual(GraphicsDevice device, LyricAppearance appearance)
+    private LyricVisual GetVisual(GraphicsDevice device, LyricAppearance appearance, LyricStyle style)
     {
         if (!visuals.TryGetValue(appearance, out LyricVisual? visual))
         {
             LyricCue cue = appearance.Cue;
-            visual = new LyricVisual(device, TextRasterizer.RenderLyric(cue), cue.StartMs);
+            visual = new LyricVisual(device, TextRasterizer.RenderLyric(cue, style.FontSize), cue.StartMs, style.OutlineWidth);
             visuals.Add(appearance, visual);
         }
         return visual;
@@ -370,20 +371,20 @@ internal sealed class LyricRenderer : IDisposable
         private readonly Particle[] particles;
         public Vector2 Size => ink.Origin * 2;
 
-        public LyricVisual(GraphicsDevice device, TextMask mask, long seed)
+        public LyricVisual(GraphicsDevice device, TextMask mask, long seed, int outlineWidth)
         {
             particles = BuildParticles(mask, seed);
-            ink = LyricInk.Create(device, mask);
+            ink = LyricInk.Create(device, mask, outlineWidth);
         }
 
-        public void Draw(SpriteBatch batch, Vector2 position, float angle, float opacity, int glow, float scale) =>
-            ink.Draw(batch, position, angle, opacity, glow, scale);
+        public void Draw(SpriteBatch batch, Vector2 position, float angle, float opacity, LyricStyle style, float scale) =>
+            ink.Draw(batch, position, angle, opacity, style, scale);
 
         public void DrawDissolve(LyricRenderer renderer, SpriteBatch batch, Vector2 position, float angle, float scale,
-            float outward, Season season, float ageMs, float opacity, int glow, float effectScale, bool drawText = true)
+            float outward, Season season, float ageMs, float opacity, LyricStyle style, float effectScale, bool drawText = true)
         {
             if (drawText)
-                Draw(batch, position, angle, opacity * (1 - LyricTransition.Ease(ageMs / 570f)), glow, scale);
+                Draw(batch, position, angle, opacity * (1 - LyricTransition.Ease(ageMs / 570f)), style, scale);
             renderer.DrawParticles(batch, particles, ink.Origin, position, angle,
                 scale, outward, season, ageMs, opacity, effectScale);
         }
@@ -443,56 +444,68 @@ internal sealed class LyricRenderer : IDisposable
 
 internal sealed class LyricInk : IDisposable
 {
-    private static readonly Color TextColor = new(255, 246, 222);
-    private static readonly Color EdgeColor = new(255, 219, 138);
-    private static readonly Color BloomColor = new(255, 148, 45);
-    private static readonly Color Shadow = new(28, 22, 35);
     private static readonly Vector2[] ShadowOffsets = { new(-1, 0), new(1, 0), new(0, -1), new(0, 1) };
-
     private readonly Texture2D fill;
     private readonly Texture2D edge;
     private readonly Texture2D bloom;
+    private readonly Texture2D? outline;
     public Vector2 Origin { get; }
 
-    private LyricInk(Texture2D fill, Texture2D edge, Texture2D bloom)
+    private LyricInk(Texture2D fill, Texture2D edge, Texture2D bloom, Texture2D? outline)
     {
         this.fill = fill;
         this.edge = edge;
         this.bloom = bloom;
+        this.outline = outline;
         Origin = new Vector2(fill.Width / 2f, fill.Height / 2f);
     }
 
-    public static LyricInk Create(GraphicsDevice device, TextMask mask)
+    public static LyricInk Create(GraphicsDevice device, TextMask mask, int outlineWidth)
     {
-        var layers = CreateGlowMasks(mask);
+        var layers = CreateMasks(mask, outlineWidth);
         Texture2D fill = mask.Upload(device);
         Texture2D? edge = null;
+        Texture2D? outline = null;
         try
         {
             edge = mask.Upload(device, layers.Edge);
-            return new LyricInk(fill, edge, mask.Upload(device, layers.Bloom));
+            if (layers.Outline is not null)
+                outline = mask.Upload(device, layers.Outline);
+            return new LyricInk(fill, edge, mask.Upload(device, layers.Bloom), outline);
         }
         catch
         {
+            outline?.Dispose();
             edge?.Dispose();
             fill.Dispose();
             throw;
         }
     }
 
-    public void Draw(SpriteBatch batch, Vector2 position, float rotation, float opacity, int glowLevel, float scale = 1)
+    public void Draw(SpriteBatch batch, Vector2 position, float rotation, float opacity, LyricStyle style, float scale = 1)
     {
         if (opacity <= 0.01f)
             return;
 
-        float intensity = glowLevel / (float)ModConfig.MaxGlow;
-        if (glowLevel > 0)
-            DrawLayer(batch, bloom, position, rotation, scale, BloomColor * ((0.19f + 0.57f * intensity) * opacity));
-        foreach (Vector2 offset in ShadowOffsets)
-            DrawLayer(batch, fill, position + offset * scale, rotation, scale, Shadow * (0.65f * opacity));
-        if (glowLevel > 0)
-            DrawLayer(batch, edge, position, rotation, scale, EdgeColor * ((0.25f + 0.75f * intensity) * opacity));
-        DrawLayer(batch, fill, position, rotation, scale, TextColor * opacity);
+        float intensity = style.Glow / (float)ModConfig.MaxGlow;
+        if (style.Glow > 0)
+            DrawLayer(batch, bloom, position, rotation, scale, style.GlowColor * ((0.19f + 0.57f * intensity) * opacity));
+
+        // Preserve the original soft shadow under the golden rim for existing configs.
+        bool originalShadow = style.OutlineWidth == 1 && style.OutlineColor == LyricStyle.Default.OutlineColor;
+        if (originalShadow)
+        {
+            foreach (Vector2 offset in ShadowOffsets)
+                DrawLayer(batch, fill, position + offset * scale, rotation, scale, style.OutlineColor * (0.65f * opacity));
+        }
+        if (style.Glow > 0)
+        {
+            Color rim = style.GlowColor == LyricStyle.Default.GlowColor ? new Color(255, 219, 138) : style.GlowColor;
+            DrawLayer(batch, edge, position, rotation, scale, rim * ((0.25f + 0.75f * intensity) * opacity));
+        }
+        if (outline is not null && !originalShadow)
+            DrawLayer(batch, outline, position, rotation, scale, style.OutlineColor * opacity);
+        DrawLayer(batch, fill, position, rotation, scale, style.TextColor * opacity);
     }
 
     private void DrawLayer(SpriteBatch batch, Texture2D texture, Vector2 position, float rotation, float scale, Color color) =>
@@ -503,19 +516,21 @@ internal sealed class LyricInk : IDisposable
         fill.Dispose();
         edge.Dispose();
         bloom.Dispose();
+        outline?.Dispose();
     }
 
-    private static (byte[] Edge, byte[] Bloom) CreateGlowMasks(TextMask mask)
+    private static (byte[] Edge, byte[] Bloom, byte[]? Outline) CreateMasks(TextMask mask, int outlineWidth)
     {
         const float diagonal = 1.414214f;
-        const float radius = 8;
+        int spread = Math.Max(0, outlineWidth - 1);
+        float radius = Math.Min(8, TextMask.Padding - spread);
         int width = mask.Width;
         int height = mask.Height;
         var distance = new float[mask.Alpha.Length];
         for (int i = 0; i < distance.Length; i++)
-            distance[i] = mask.Alpha[i] >= 96 ? 0 : radius + 1;
+            distance[i] = mask.Alpha[i] >= 96 ? 0 : TextMask.Padding + 1;
 
-        // A two-pass distance field makes the glow follow individual glyph edges.
+        // The outline and the glow outside it share a single glyph distance field.
         for (int y = 0; y < height; y++)
         {
             for (int x = 0; x < width; x++)
@@ -538,6 +553,7 @@ internal sealed class LyricInk : IDisposable
 
         var edge = new byte[distance.Length];
         var bloom = new byte[distance.Length];
+        byte[]? outline = outlineWidth > 0 ? new byte[distance.Length] : null;
         for (int y = height - 1; y >= 0; y--)
         {
             for (int x = width - 1; x >= 0; x--)
@@ -555,11 +571,14 @@ internal sealed class LyricInk : IDisposable
                         nearest = Math.Min(nearest, distance[i + width + 1] + diagonal);
                 }
                 distance[i] = nearest;
+                if (outline is not null)
+                    outline[i] = (byte)(255 * LyricTransition.Ease(outlineWidth + 0.8f - nearest));
+                nearest -= spread;
                 int outsideInk = 255 - mask.Alpha[i];
                 edge[i] = (byte)(outsideInk * LyricTransition.Ease((2.75f - nearest) / 2.3f));
                 bloom[i] = (byte)(outsideInk * LyricTransition.Ease((radius - nearest) / (radius - 0.5f)));
             }
         }
-        return (edge, bloom);
+        return (edge, bloom, outline);
     }
 }

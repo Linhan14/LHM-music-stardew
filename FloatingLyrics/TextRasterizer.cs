@@ -33,8 +33,6 @@ internal sealed record TextMask(int Width, int Height, byte[] Alpha)
 
 internal static class TextRasterizer
 {
-    public const int LyricPixelSize = 23;
-
     public static TextMask Render(string source, int maxWidth, int pixelSize)
     {
         using var layout = new LineLayout(pixelSize);
@@ -42,9 +40,9 @@ internal static class TextRasterizer
         return layout.Rasterize(line, SelectFamily(line, JapaneseUi), maxWidth);
     }
 
-    public static TextMask RenderLyric(LyricCue cue)
+    public static TextMask RenderLyric(LyricCue cue, int pixelSize)
     {
-        using var layout = new LineLayout(LyricPixelSize);
+        using var layout = new LineLayout(pixelSize);
         string line = Normalize(cue.Text);
         return layout.Rasterize(line, cue.FontFamily ?? SelectFamily(line, JapaneseUi));
     }
