@@ -47,6 +47,13 @@ internal static class TextRasterizer
         return layout.Rasterize(line, cue.FontFamily ?? SelectFamily(line, JapaneseUi));
     }
 
+    public static TextMask RenderSongTitle(string source, int pixelSize, int maxWidth)
+    {
+        using var layout = new LineLayout(pixelSize, FontStyle.Bold | FontStyle.Italic);
+        string line = Normalize(source);
+        return layout.Rasterize(line, SelectFamily(line, JapaneseUi), Math.Min(maxWidth, pixelSize * 24));
+    }
+
     private static bool JapaneseUi => LocalizedContentManager.CurrentLanguageCode == LocalizedContentManager.LanguageCode.ja;
 
     private static string Normalize(string text) => text.Normalize(NormalizationForm.FormC)
@@ -74,14 +81,16 @@ internal static class TextRasterizer
     internal sealed class LineLayout : IDisposable
     {
         private readonly int pixelSize;
+        private readonly FontStyle fontStyle;
         private readonly Bitmap sample = new(1, 1, PixelFormat.Format32bppArgb);
         private readonly Graphics measure;
         private readonly StringFormat format = StringFormat.GenericTypographic;
         private readonly Dictionary<string, Font> fonts = new();
 
-        public LineLayout(int pixelSize)
+        public LineLayout(int pixelSize, FontStyle fontStyle = FontStyle.Regular)
         {
             this.pixelSize = pixelSize;
+            this.fontStyle = fontStyle;
             format.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
             measure = Graphics.FromImage(sample);
             measure.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -123,6 +132,8 @@ internal static class TextRasterizer
             }
 
             const int padding = TextMask.Padding;
+            if (font.Italic)
+                width += pixelSize * 0.2f; // Allow for the final glyph's overhang.
             int height = (int)Math.Ceiling(font.GetHeight(measure));
             using var image = new Bitmap(Math.Max(1, (int)Math.Ceiling(width)) + 2 * padding, height + 2 * padding,
                 PixelFormat.Format32bppArgb);
@@ -138,7 +149,7 @@ internal static class TextRasterizer
         {
             if (!fonts.TryGetValue(family, out Font? font))
             {
-                font = new Font(family, pixelSize, FontStyle.Regular, GraphicsUnit.Pixel);
+                font = new Font(family, pixelSize, fontStyle, GraphicsUnit.Pixel);
                 fonts.Add(family, font);
             }
             return font;

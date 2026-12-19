@@ -207,30 +207,19 @@ internal sealed partial class PlayerMenu
             : config.CinematicModeKey == SButton.None
                 ? T("cinematic.no-shortcut")
                 : translations.Get("cinematic.key-in-use", new { key }).ToString();
-        DrawLabel(b, hint, cinematicShortcut, MutedInk, 0.85f, shrinkToFit: true);
-        DrawButton(b, cinematicAction, T(cinematicActive ? "cinematic.exit" : "cinematic.enter"), true, primary: true);
+        DrawLabel(b, hint, cinematicShortcut, MutedInk, 0.76f, shrinkToFit: true);
+        DrawSettingAction(b, cinematicAction, T(cinematicActive ? "cinematic.exit" : "cinematic.enter"));
 
         DrawCinematicSetting(b, cinematicEntrySetting, CinematicControl.EntryAnimation,
             T("cinematic.entry-animation"), config.AnimateCinematicEntry);
         DrawCinematicSetting(b, cutsceneLyricsSetting, CinematicControl.CutsceneLyrics,
             T("cinematic.hide-cutscene-lyrics"), config.HideLyricsDuringCutscenes);
-        if (cutsceneLyricsSetting.Bottom + 25 <= cinematicArea.Bottom)
-        {
-            var note = new Rectangle(cinematicArea.X, cutsceneLyricsSetting.Bottom + 2, cinematicArea.Width, 23);
-            DrawLabel(b, T("cinematic.cutscene-lyrics-hint"), note, MutedInk, 0.80f, shrinkToFit: true);
-        }
+        var note = new Rectangle(cutsceneLyricsSetting.X, cutsceneLyricsSetting.Bottom + 4, cutsceneLyricsSetting.Width, 24);
+        DrawLabel(b, T("cinematic.cutscene-lyrics-hint"), note, MutedInk, 0.76f, shrinkToFit: true);
     }
 
-    private void DrawCinematicSetting(SpriteBatch b, Rectangle setting, CinematicControl control, string title, bool enabled)
-    {
-        bool highlighted = (settingsGroup == SettingsGroup.Cinematic && cinematicFocus == control) || setting.Contains(hover);
-        FillRounded(b, setting, highlighted ? PlayingBackground : HoverBackground, 8);
-        int stateWidth = Math.Min(72, setting.Width / 3);
-        var state = new Rectangle(setting.Right - stateWidth - 4, setting.Y + 4, stateWidth, setting.Height - 8);
-        var label = new Rectangle(setting.X + 10, setting.Y, state.X - setting.X - 18, setting.Height);
-        DrawLabel(b, title, label, Ink, 0.93f, shrinkToFit: true);
-        DrawButton(b, state, T(enabled ? "settings.on" : "settings.off"), true, primary: enabled);
-    }
+    private void DrawCinematicSetting(SpriteBatch b, Rectangle setting, CinematicControl control, string title, bool enabled) =>
+        DrawToggleRow(b, setting, title, enabled, settingsGroup == SettingsGroup.Cinematic && cinematicFocus == control);
 
     private static MenuIcon ProviderIcon(MusicProvider provider) => provider == MusicProvider.QqMusic ? MenuIcon.Wave : MenuIcon.Music;
 
@@ -254,6 +243,11 @@ internal sealed partial class PlayerMenu
 
         switch (icon)
         {
+            case MenuIcon.Clock:
+                Ring(8);
+                Stroke(0, -5, 0, 0);
+                Stroke(0, 0, 4, 2);
+                break;
             case MenuIcon.Music:
                 FillRounded(b, new Rectangle(x - 7, y + 2, 8, 6), color, 3);
                 Stroke(0, 5, 0, -7);
@@ -346,5 +340,5 @@ internal sealed partial class PlayerMenu
     }
 
     private readonly record struct Palette(Color Accent, Color Strong, Color Tint, Color Rail, Color Edge);
-    private enum MenuIcon { Music, Wave, Search, Library, Settings, Glow, Leaf, Cinematic, Keyboard, Switch, Disc, Panel, Close, Chevron }
+    private enum MenuIcon { Music, Wave, Search, Library, Settings, Glow, Leaf, Cinematic, Keyboard, Switch, Disc, Panel, Close, Chevron, Clock }
 }

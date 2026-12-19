@@ -24,26 +24,21 @@ internal sealed partial class PlayerMenu
     private Season? previewSeason;
     private float previewElapsed;
 
+    private static int ParticleControlsHeight(int width) =>
+        width >= 640 ? SettingsRowHeight : 32 + SettingsRowHeight + (width < 400 ? SettingsRowHeight + 8 : 0);
+
     private void LayoutParticles()
     {
-        int actionWidth = Math.Min(156, particleArea.Width / 2);
-        int height = settingsRowHeight;
-        if (compactSettings)
-        {
-            int particleColumns = particleArea.Width >= 310 ? particleChoices.Length : 3;
-            int rows = particleColumns == particleChoices.Length ? 1 : 2;
-            height = Math.Clamp((particleArea.Height - 36) / (rows + 1) - 5, 18, height);
-            int stageHeight = Math.Clamp(particleArea.Height - (rows + 1) * (height + 5), 22, 132);
-            particleStage = new Rectangle(particleArea.X, particleArea.Y, particleArea.Width, stageHeight);
-            particlePreviewButton = new Rectangle(particleArea.Right - actionWidth, particleStage.Bottom + 5, actionWidth, height);
-            particleDescription = new Rectangle(particleArea.X, particlePreviewButton.Y, particleArea.Width - actionWidth - 6, height);
-            LayoutChoices(particleChoices, particleArea, particleColumns, particlePreviewButton.Bottom + 5, height);
-            return;
-        }
-
-        particlePreviewButton = new Rectangle(particleArea.Right - actionWidth, particleArea.Y, actionWidth, height);
-        particleDescription = new Rectangle(particleArea.X, particlePreviewButton.Bottom + 2, particleArea.Width, 24);
-        LayoutChoices(particleChoices, particleArea, particleChoices.Length, particleArea.Bottom - height, height);
+        Rectangle rows = SettingsRows(particleArea);
+        particlePreviewButton = SettingsAction(particleArea, 132);
+        int columns = particleArea.Width < 400 ? 3 : particleChoices.Length;
+        int inset = particleArea.Width >= 640 ? rows.Width - 398 : 0;
+        int top = rows.Y + (inset == 0 ? 32 : 0);
+        particleDescription = new Rectangle(rows.X, rows.Y, inset == 0 ? rows.Width : inset - 8,
+            inset == 0 ? 24 : SettingsRowHeight);
+        var choices = new Rectangle(rows.X + inset, top, rows.Width - inset, SettingsRowHeight);
+        LayoutChoices(particleChoices, choices, columns, top, SettingsRowHeight, 8);
+        particleStage = new Rectangle(rows.X, particleChoices[^1].Bottom + 12, rows.Width, 92);
     }
 
     private static void LayoutChoices(Rectangle[] choices, Rectangle area, int columns, int top, int buttonHeight, int gap = 4)
@@ -91,6 +86,7 @@ internal sealed partial class PlayerMenu
     {
         if (config.AnimateLyrics)
         {
+            RevealSetting(particleArea.Height <= settingsView.Height - 8 ? particleArea : particleStage);
             previewSeason = config.ResolveParticleSeason(Game1.Date.Season);
             previewElapsed = 0;
         }
@@ -114,11 +110,11 @@ internal sealed partial class PlayerMenu
         for (int index = 0; index < particleChoices.Length; index++)
             DrawSettingChoice(b, particleChoices[index], T(ParticleLabels[index]), index == style,
                 settingsGroup == SettingsGroup.Particles && index == particleFocus,
-                showCheck: index == style && particleChoices[index].Width >= 74);
+                showCheck: index == style && particleChoices[index].Width >= 92);
 
         DrawLabel(b, T(config.AnimateLyrics ? ParticleDescriptions[style] : "particles.animation-disabled"),
-            particleDescription, MutedInk, 0.88f, shrinkToFit: true);
-        DrawButton(b, particlePreviewButton, T("particles.preview"), config.AnimateLyrics, primary: true);
+            particleDescription, Ink, 0.84f, shrinkToFit: true);
+        DrawSettingAction(b, particlePreviewButton, T("particles.preview"), config.AnimateLyrics);
     }
 
     private void DrawSettingChoice(SpriteBatch b, Rectangle button, string label, bool selected, bool focused = false, bool showCheck = false)
@@ -139,9 +135,8 @@ internal sealed partial class PlayerMenu
         DrawLabel(b, label, interior, selected ? AccentHover : Ink, scale, centered: true, shrinkToFit: true);
     }
 
-    private void DrawSettingsSample(SpriteBatch b, Season? season)
+    private void DrawSettingsSample(SpriteBatch b, Rectangle stage, Season? season)
     {
-        Rectangle stage = compactSettings && settingsGroup == SettingsGroup.Particles ? particleStage : styleStage;
         FillRounded(b, stage, SampleBackground, 10);
         LyricStyle style = PreviewStyle;
         string example = T("style.example");

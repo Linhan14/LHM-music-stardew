@@ -31,16 +31,20 @@ internal sealed class GameText : IDisposable
         }
 
         int sizePx = Math.Clamp((int)MathF.Round(Game1.smallFont.LineSpacing * scale * 0.8f), 11, 28);
-        var key = new LabelKey(source, bounds.Width, sizePx, LocalizedContentManager.CurrentLanguageCode);
+        // Give fallback fonts the same shrink-to-fit behavior as the game's SpriteFont labels.
+        int limit = shrinkToFit ? (int)MathF.Ceiling(bounds.Width * 1.45f) : bounds.Width;
+        var key = new LabelKey(source, limit, sizePx, LocalizedContentManager.CurrentLanguageCode);
         if (!rasterized.TryGetValue(key, out Texture2D? labelTexture))
         {
-            TextMask mask = TextRasterizer.Render(source, bounds.Width, sizePx);
+            TextMask mask = TextRasterizer.Render(source, limit, sizePx);
             labelTexture = mask.Upload(batch.GraphicsDevice);
             rasterized.Add(key, labelTexture);
         }
         const int padding = TextMask.Padding;
         var labelSize = new Vector2(labelTexture.Width - 2 * padding, labelTexture.Height - 2 * padding);
-        batch.Draw(labelTexture, LabelPosition(bounds, labelSize, centered) - new Vector2(padding), color);
+        float fit = shrinkToFit && labelSize.X > bounds.Width ? bounds.Width / labelSize.X : 1;
+        Vector2 position = LabelPosition(bounds, labelSize * fit, centered) - new Vector2(padding * fit);
+        batch.Draw(labelTexture, position, null, color, 0, Vector2.Zero, fit, SpriteEffects.None, 0);
     }
 
     public void TrimCache()

@@ -48,7 +48,7 @@ internal sealed class LyricRenderer : IDisposable
         return Math.Clamp(available, 80, MaxWidth);
     }
 
-    public void Draw(SpriteBatch batch, Farmer farmer, LyricTransition transition, LyricStyle style)
+    public void Draw(SpriteBatch batch, Farmer farmer, LyricTransition transition, LyricStyle style, float opacity = 1)
     {
         var viewport = Game1.viewport;
         if (viewport.Width < 160 || viewport.Height < 120)
@@ -62,7 +62,7 @@ internal sealed class LyricRenderer : IDisposable
             {
                 visuals[tail.Appearance].DrawDissolve(this, batch, caption.Motion.Position - viewportOrigin,
                     caption.Motion.Rotation, caption.Scale, caption.Motion.OnLeft ? -21 : 21,
-                    tail.ParticleSeason, tail.AgeMs, tail.Opacity, style, 1);
+                    tail.ParticleSeason, tail.AgeMs, tail.Opacity * opacity, style, 1);
             }
         }
         if (transition.Active is not { } appearance || transition.Opacity <= 0)
@@ -83,7 +83,7 @@ internal sealed class LyricRenderer : IDisposable
             captions.Add(appearance, active);
         }
         if (ReferenceEquals(active.Location, location))
-            visuals[appearance].Draw(batch, active.Motion.Position - viewportOrigin, active.Motion.Rotation, transition.Opacity, style, active.Scale);
+            visuals[appearance].Draw(batch, active.Motion.Position - viewportOrigin, active.Motion.Rotation, transition.Opacity * opacity, style, active.Scale);
     }
 
     public void DrawCinematic(SpriteBatch batch, LyricTransition transition, LyricStyle style, int screenHeight, float entryProgress)

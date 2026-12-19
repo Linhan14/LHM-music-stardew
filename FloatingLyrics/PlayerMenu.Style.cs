@@ -7,7 +7,7 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu
 {
-    private enum StyleControl { Glow, FontSize, OutlineWidth, TextColor, GlowColor, OutlineColor }
+    private enum StyleControl { FontSize, OutlineWidth, Glow, TextColor, GlowColor, OutlineColor }
 
     private static readonly string[] ColorLabels = { "style.text-color", "style.glow-color", "style.outline-color" };
     private static readonly Color[] Presets =
@@ -41,45 +41,34 @@ internal sealed partial class PlayerMenu
 
     private void LayoutStyle()
     {
-        Rectangle area = styleArea;
-        bool stacked = area.Width < 272;
-        int rows = stacked ? 5 : 4;
-        int gap = area.Height < 210 ? 4 : 6;
-        int height = Math.Clamp((area.Height - 60) / rows - gap, 18, 36);
-        // Reserve room for all five picker rows so changing colors keeps the same preview scale.
-        int controlsHeight = Math.Max(rows * (height + gap), 5 * (18 + gap));
-        int stageHeight = Math.Clamp(area.Height - controlsHeight, 1, 155);
-        if (editingColor.HasValue)
-            height = Math.Clamp((area.Height - stageHeight) / 5 - gap, 18, 36);
-        int step = height + gap;
-        int actionWidth = Math.Min(editingColor.HasValue ? 74 : 110, area.Width / 3);
-        styleAction = new Rectangle(area.Right - actionWidth, area.Top, actionWidth, height);
-        styleStage = new Rectangle(area.Left, area.Top + step, area.Width, stageHeight);
-        int top = styleStage.Bottom + gap;
+        Rectangle rows = SettingsRows(styleArea);
+        styleAction = SettingsAction(styleArea, editingColor.HasValue ? 86 : 132);
+        styleStage = new Rectangle(rows.X, rows.Y, rows.Width, 80);
+        int top = styleStage.Bottom + 12;
+        Rectangle Row(int i) => new(rows.X, top + i * SettingsRowStep, rows.Width, SettingsRowHeight);
         if (editingColor.HasValue)
         {
-            int spacing = area.Width < 270 ? 2 : 4;
-            LayoutChoices(presetButtons, area, presetButtons.Length, top, height, spacing);
+            int spacing = rows.Width < 320 ? 2 : 6;
+            LayoutChoices(presetButtons, rows, presetButtons.Length, top, SettingsRowHeight, spacing);
             for (int i = 0; i < colorSliders.Length; i++)
-                colorSliders[i] = new Rectangle(area.X + 20, top + (i + 1) * step, area.Width - 72, height);
+                colorSliders[i] = new Rectangle(rows.X + 24, Row(i + 1).Y, rows.Width - 80, SettingsRowHeight);
             return;
         }
 
-        int width = stacked ? area.Width : (area.Width - 14) / 2;
-        fontSizeRow = new Rectangle(area.X, top, width, height);
-        if (stacked)
-            top += step;
-        outlineRow = new Rectangle(area.Right - width, top, width, height);
-        LayoutChoices(colorButtons, area, colorButtons.Length, top + step, height, gap);
-        glowLabel = new Rectangle(area.X, top + 2 * step, Math.Min(52, area.Width / 5), height);
-        var levels = new Rectangle(glowLabel.Right, glowLabel.Y, area.Right - glowLabel.Right, height);
-        LayoutChoices(glowChoices, levels, glowChoices.Length, levels.Y, height, area.Width < 300 ? 2 : 4);
+        fontSizeRow = Row(0);
+        outlineRow = Row(1);
+        int levelsWidth = Math.Min(360, rows.Width - Math.Min(104, rows.Width / 3));
+        glowLabel = new Rectangle(rows.X, Row(2).Y, rows.Width - levelsWidth - 6, SettingsRowHeight);
+        var levels = new Rectangle(rows.Right - levelsWidth, glowLabel.Y, levelsWidth, SettingsRowHeight);
+        LayoutChoices(glowChoices, levels, glowChoices.Length, levels.Y, SettingsRowHeight, rows.Width < 400 ? 2 : 4);
+        for (int i = 0; i < colorButtons.Length; i++)
+            colorButtons[i] = Row(i + 3);
     }
 
     private static (Rectangle Label, Rectangle Minus, Rectangle Value, Rectangle Plus) Stepper(Rectangle row)
     {
-        int width = Math.Min(row.Height, Math.Clamp(row.Width / 5, 20, 32));
-        int digits = Math.Clamp(row.Width / 4, 32, 44);
+        int width = Math.Min(row.Height, row.Width / 7);
+        int digits = Math.Min(84, row.Width / 4 + 8);
         var plus = new Rectangle(row.Right - width, row.Y, width, row.Height);
         var value = new Rectangle(plus.X - digits, row.Y, digits, row.Height);
         var minus = new Rectangle(value.X - width, row.Y, width, row.Height);
@@ -200,8 +189,6 @@ internal sealed partial class PlayerMenu
         {
             case Keys.Left: AdjustStyle(-1); return true;
             case Keys.Right: AdjustStyle(1); return true;
-            case Keys.Home: AdjustStyle(-LyricStyle.MaxFontSize); return true;
-            case Keys.End: AdjustStyle(LyricStyle.MaxFontSize); return true;
             default: return false;
         }
     }
@@ -213,26 +200,32 @@ internal sealed partial class PlayerMenu
             DrawColorPicker(b);
             return;
         }
-        DrawGroupTitle(b, SettingsGroup.Style, styleArea, styleAction);
-        DrawSettingChoice(b, styleAction, T(styleAction.Width < 90 ? "style.reset-short" : "style.reset"), false);
+        DrawSettingAction(b, styleAction, T(styleAction.Width < 90 ? "style.reset-short" : "style.reset"));
         LyricStyle style = config.Style;
         DrawStepper(b, fontSizeRow, StyleControl.FontSize, T("style.size"), style.FontSize.ToString());
         DrawStepper(b, outlineRow, StyleControl.OutlineWidth, T("style.outline"),
             style.OutlineWidth == 0 ? T("settings.off") : style.OutlineWidth.ToString());
         for (int i = 0; i < colorButtons.Length; i++)
         {
-            Rectangle button = colorButtons[i];
+            Rectangle row = colorButtons[i];
             StyleControl control = StyleControl.TextColor + i;
-            DrawSettingChoice(b, button, string.Empty, false, IsStyleFocused(control));
-            int side = Math.Min(18, Math.Min(button.Height - 6, button.Width / 5));
-            Rectangle swatch = new(button.X + 6, button.Center.Y - side / 2, side, side);
-            DrawSwatch(b, swatch, ColorFor(style, control), false);
-            var label = new Rectangle(swatch.Right + 2, button.Y, button.Right - swatch.Right - 6, button.Height);
-            string key = control == StyleControl.OutlineColor && button.Width < 76 ? "style.outline-short" : ColorLabels[i];
-            DrawLabel(b, T(key), label, Ink, 0.86f, centered: true, shrinkToFit: true);
+            Color color = ColorFor(style, control);
+            int width = Math.Min(156, row.Width / 2);
+            var button = new Rectangle(row.Right - width, row.Y, width, row.Height);
+            var label = new Rectangle(row.X, row.Y, button.X - row.X - 8, row.Height);
+            bool focused = IsStyleFocused(control) || row.Contains(hover);
+            DrawLabel(b, T(ColorLabels[i]), label, focused ? AccentHover : Ink, 0.88f, shrinkToFit: true);
+            FillRounded(b, button, focused ? PlayingBackground : Surface, 8);
+            var swatch = new Rectangle(button.X + 8, button.Center.Y - 10, 20, 20);
+            DrawSwatch(b, swatch, color, false);
+            var hex = new Rectangle(swatch.Right + 3, row.Y, button.Right - swatch.Right - 22, row.Height);
+            DrawLabel(b, LyricStyle.Hex(color), hex, Ink, 0.82f, centered: true, shrinkToFit: true);
+            var tip = new Vector2(button.Right - 9, button.Center.Y);
+            DrawStroke(b, tip - new Vector2(4, 4), tip, MutedInk);
+            DrawStroke(b, tip, tip + new Vector2(-4, 4), MutedInk);
         }
 
-        DrawLabel(b, T("style.glow"), glowLabel, IsStyleFocused(StyleControl.Glow) ? AccentHover : MutedInk, 0.86f, shrinkToFit: true);
+        DrawLabel(b, T("style.glow"), glowLabel, IsStyleFocused(StyleControl.Glow) ? AccentHover : Ink, 0.88f, shrinkToFit: true);
         for (int i = 0; i < glowChoices.Length; i++)
             DrawSettingChoice(b, glowChoices[i], i.ToString(), i == style.Glow);
     }
@@ -242,7 +235,7 @@ internal sealed partial class PlayerMenu
     private void DrawStepper(SpriteBatch b, Rectangle area, StyleControl control, string label, string value)
     {
         var row = Stepper(area);
-        DrawLabel(b, label, row.Label, IsStyleFocused(control) ? AccentHover : MutedInk, 0.86f, shrinkToFit: true);
+        DrawLabel(b, label, row.Label, IsStyleFocused(control) ? AccentHover : Ink, 0.88f, shrinkToFit: true);
         DrawSettingChoice(b, row.Minus, "-", false);
         DrawLabel(b, value, row.Value, Ink, 0.9f, centered: true, shrinkToFit: true);
         DrawSettingChoice(b, row.Plus, "+", false);
@@ -252,17 +245,19 @@ internal sealed partial class PlayerMenu
     {
         editingColor = styleFocus;
         colorChannel = 0;
-        LayoutStyle();
+        SetSettingsScroll(0);
+        RevealFocus();
     }
 
-    private void CloseColorPicker()
+    private void CloseColorPicker(bool keepFollowingRows = false)
     {
         if (!editingColor.HasValue)
             return;
         FinishColorInput();
         FinishColorDrag();
         editingColor = null;
-        LayoutStyle();
+        // The picker replaces six rows with four. Keep the group clicked below it under the pointer.
+        SetSettingsScroll(keepFollowingRows ? settingsScroll + 2 * SettingsRowStep : settingsScroll);
     }
 
     private static Color ColorFor(LyricStyle style, StyleControl control) => control switch
@@ -301,6 +296,7 @@ internal sealed partial class PlayerMenu
         if (styleAction.Contains(x, y))
         {
             CloseColorPicker();
+            RevealFocus();
             return;
         }
         for (int i = 0; i < presetButtons.Length; i++)
@@ -385,6 +381,7 @@ internal sealed partial class PlayerMenu
             case Keys.Tab or Keys.Up or Keys.Down:
                 FinishColorInput();
                 BeginColorInput((colorChannel + (key == Keys.Up ? 2 : 1)) % 3);
+                RevealFocus();
                 return true;
             case Keys.Delete:
                 digits = string.Empty;
@@ -436,8 +433,6 @@ internal sealed partial class PlayerMenu
             case Keys.Down or Keys.Tab: colorChannel = (colorChannel + 1) % 3; break;
             case Keys.Left: AdjustColor(-1); break;
             case Keys.Right: AdjustColor(1); break;
-            case Keys.Home: AdjustColor(-255); break;
-            case Keys.End: AdjustColor(255); break;
         }
     }
 
@@ -461,7 +456,7 @@ internal sealed partial class PlayerMenu
             Rectangle slider = colorSliders[i];
             Color ink = i == colorChannel ? AccentHover : MutedInk;
             int value = Channel(color, i);
-            DrawLabel(b, "RGB"[i].ToString(), new Rectangle(styleArea.X, slider.Y, 20, slider.Height), ink, 0.86f);
+            DrawLabel(b, "RGB"[i].ToString(), new Rectangle(styleStage.X, slider.Y, 20, slider.Height), ink, 0.86f);
             DrawColorField(b, ColorField(slider), i, value);
 
             int start = slider.X + 8;

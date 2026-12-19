@@ -19,6 +19,12 @@ public sealed class ModEntry : Mod
     private ModConfig? config;
     private bool? hudBeforeCinematic;
     private float cinematicEntryElapsedMs;
+    private readonly IdleTransition idle = new();
+    private IdleCamera? idleCamera;
+    private IdleLyrics? idleLyrics;
+    private bool inputThisTick;
+    private bool buttonsHeld;
+    private bool restoreIdleHud;
 
     private bool CinematicActive => hudBeforeCinematic.HasValue;
     private static bool CanShowCinematic => Context.IsPlayerFree && !Game1.eventUp && Game1.currentMinigame is null;
@@ -49,8 +55,14 @@ public sealed class ModEntry : Mod
             Volume = settings.PlaybackVolume
         };
         renderer = new LyricRenderer(helper.GameContent, LogWarning);
+        idleCamera = new IdleCamera(ModManifest.UniqueID, LogWarning);
 
         helper.Events.Input.ButtonPressed += OnButtonPressed;
+        helper.Events.Input.ButtonsChanged += OnButtonsChanged;
+        helper.Events.Input.CursorMoved += OnCursorMoved;
+        helper.Events.Input.MouseWheelScrolled += OnWheelScrolled;
+        helper.Events.Player.Warped += OnWarped;
+        helper.Events.Display.WindowResized += OnWindowResized;
         helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
         helper.Events.GameLoop.ReturnedToTitle += OnReturnedToTitle;
         helper.Events.Display.RenderedWorld += OnRenderedWorld;
@@ -61,6 +73,8 @@ public sealed class ModEntry : Mod
     {
         if (disposing)
         {
+            ResetIdle();
+            idleCamera?.Dispose();
             EndCinematicMode(restoreHud: Context.IsWorldReady);
             playback?.Dispose();
             web?.Dispose();
@@ -78,13 +92,13 @@ public sealed class ModEntry : Mod
 
         // Capture edits before player shortcuts and the game's number-row bindings.
         if (Game1.activeClickableMenu is PlayerMenu menu &&
-            (menu.TryCaptureShortcut(e.Button) || menu.TryCaptureColorInput(e.Button)))
+            (menu.TryCaptureShortcut(e.Button) || menu.TryCaptureColorInput(e.Button) || menu.TryCaptureIdleInput(e.Button)))
         {
             Helper.Input.Suppress(e.Button);
             return;
         }
 
-        if ((Game1.keyboardDispatcher.Subscriber?.Selected == true || Game1.activeClickableMenu is PlayerMenu { EditingColorValue: true }) &&
+        if ((Game1.keyboardDispatcher.Subscriber?.Selected == true || Game1.activeClickableMenu is PlayerMenu { EditingNumber: true }) &&
             e.Button.TryGetKeyboard(out _) && e.Button is not (>= SButton.F1 and <= SButton.F24))
             return;
 
@@ -124,7 +138,7 @@ public sealed class ModEntry : Mod
             Helper.Input.Suppress(button);
             Game1.activeClickableMenu = new PlayerMenu(playback!, renderer!, text!, Helper.Translation, netEase!, qqMusic!, config!,
                 SaveProvider, SaveStyle, SaveParticleStyle, SaveVolume, CinematicActive, ToggleCinematicMode, SaveCinematicEntry,
-                SaveHideLyricsDuringCutscenes, SaveShortcuts, LogWarning);
+                SaveHideLyricsDuringCutscenes, SaveShortcuts, SaveIdleSettings, LogWarning);
         }
     }
 
@@ -137,6 +151,7 @@ public sealed class ModEntry : Mod
             EndCinematicMode(restoreHud: true);
         else if (CanShowCinematic)
         {
+            ResetIdle();
             hudBeforeCinematic = Game1.displayHUD;
             Game1.displayHUD = false;
             cinematicEntryElapsedMs = config!.AnimateCinematicEntry ? 0 : CinematicEntryMs;
@@ -158,26 +173,119 @@ public sealed class ModEntry : Mod
 
     private void OnUpdateTicked(object? sender, UpdateTickedEventArgs e)
     {
-        if (Context.ScreenId == 0 && Context.IsWorldReady)
+        if (Context.ScreenId != 0)
+            return;
+        RestoreIdleHud();
+        if (!Context.IsWorldReady)
         {
-            bool preferJapanese = LocalizedContentManager.CurrentLanguageCode == LocalizedContentManager.LanguageCode.ja;
-            double elapsedMs = Game1.currentGameTime.ElapsedGameTime.TotalMilliseconds;
-            if (CinematicActive && CanShowCinematic)
-            {
-                Game1.displayHUD = false;
-                cinematicEntryElapsedMs = Math.Min(CinematicEntryMs, cinematicEntryElapsedMs + (float)elapsedMs);
-            }
-            var layout = new LyricLayout(LyricRenderer.LineWidth(Game1.viewport.Width), config!.Style.FontSize, preferJapanese);
-            playback!.Update(elapsedMs, layout, CinematicActive);
-            renderer!.Update(Game1.player, playback.Lyrics, elapsedMs);
-            text!.TrimCache();
+            ResetIdle();
+            return;
         }
+        bool preferJapanese = LocalizedContentManager.CurrentLanguageCode == LocalizedContentManager.LanguageCode.ja;
+        double elapsedMs = Game1.currentGameTime.ElapsedGameTime.TotalMilliseconds;
+        if (CinematicActive && CanShowCinematic)
+        {
+            Game1.displayHUD = false;
+            cinematicEntryElapsedMs = Math.Min(CinematicEntryMs, cinematicEntryElapsedMs + (float)elapsedMs);
+        }
+        var layout = new LyricLayout(LyricRenderer.LineWidth(Game1.viewport.Width), config!.Style.FontSize, preferJapanese);
+        playback!.Update(elapsedMs, layout, CinematicActive);
+        UpdateIdle(elapsedMs);
+        renderer!.Update(Game1.player, playback.Lyrics, elapsedMs);
+        text!.TrimCache();
+    }
+
+    private void OnButtonsChanged(object? sender, ButtonsChangedEventArgs e)
+    {
+        if (Context.ScreenId != 0)
+            return;
+        inputThisTick = true;
+        buttonsHeld = e.Pressed.Any() || e.Held.Any();
+    }
+
+    private void OnCursorMoved(object? sender, CursorMovedEventArgs e)
+    {
+        if (Context.ScreenId == 0 && e.OldPosition.ScreenPixels != e.NewPosition.ScreenPixels)
+            inputThisTick = true;
+    }
+
+    private void OnWheelScrolled(object? sender, MouseWheelScrolledEventArgs e)
+    {
+        if (Context.ScreenId == 0)
+            inputThisTick = true;
+    }
+
+    private void OnWarped(object? sender, WarpedEventArgs e)
+    {
+        if (Context.ScreenId == 0 && e.IsLocalPlayer)
+            ResetIdle();
+    }
+
+    private void OnWindowResized(object? sender, WindowResizedEventArgs e)
+    {
+        if (Context.ScreenId == 0)
+            ResetIdle();
+    }
+
+    private void UpdateIdle(double elapsedMs)
+    {
+        bool input = inputThisTick || buttonsHeld;
+        inputThisTick = false;
+        // Let the camera ease back underneath a menu, but hand scripted camera movement back immediately.
+        bool menuOpen = Game1.activeClickableMenu is not null;
+        if (!config!.EnableIdleMode || CinematicActive || (menuOpen && !idle.Active) || Game1.eventUp ||
+            Game1.dialogueUp || Game1.currentMinigame is not null || Game1.currentLocation is null || !Game1.displayFarmer ||
+            Game1.viewportFreeze || Game1.isViewportOnCustomPath() || Game1.isWarping || Game1.fadeToBlack ||
+            Game1.panMode || Game1.HostPaused || Game1.game1.takingMapScreenshot)
+        {
+            ResetIdle();
+            return;
+        }
+
+        MusicPlayback music = playback!;
+        bool playing = music.Status == PlaybackStatus.Playing && music.Timeline.Verses.Count > 0;
+        bool busy = menuOpen || !Context.CanPlayerMove || Game1.player.isMoving() || Game1.freezeControls;
+        idle.Update(elapsedMs, config.IdleDelaySeconds, input || busy, playing, music.LoadingLyrics);
+        if (!idle.Active)
+        {
+            if (idleLyrics is not null)
+                ResetIdle();
+            return;
+        }
+
+        idleCamera!.SetView(idle.Camera, config.IdlePlayerOnRight);
+        idleLyrics ??= new IdleLyrics();
+        if (idle.CaptionOpacity <= 0)
+            renderer!.ResetWorldPositions();
+        int rows = IdleLyrics.VisibleRows(Game1.game1.localMultiplayerWindow.Height, config.LyricFontSize);
+        idleLyrics.Update(music.Timeline, music.Song?.Title ?? "", music.PositionMs, (float)elapsedMs, rows,
+            config.ResolveParticleSeason(Game1.Date.Season), config.AnimateLyrics && idle.PanelOpacity > 0, idle.Leaving);
+    }
+
+    private void RestoreIdleHud()
+    {
+        if (restoreIdleHud)
+        {
+            Game1.displayHUD = true;
+            restoreIdleHud = false;
+        }
+    }
+
+    private void ResetIdle()
+    {
+        RestoreIdleHud();
+        idle.Reset();
+        idleCamera?.Reset();
+        idleLyrics?.Dispose();
+        idleLyrics = null;
     }
 
     private void OnReturnedToTitle(object? sender, ReturnedToTitleEventArgs e)
     {
         if (Context.ScreenId == 0)
         {
+            ResetIdle();
+            buttonsHeld = inputThisTick = false;
             EndCinematicMode(restoreHud: false);
             playback!.Stop();
             renderer!.Clear();
@@ -197,20 +305,44 @@ public sealed class ModEntry : Mod
             return;
         }
 
+        if (idle.Active && !Game1.game1.takingMapScreenshot)
+        {
+            // Only mask the HUD for this draw, so F4 and other mods keep their own state.
+            if (idle.Camera > 0 && Game1.displayHUD)
+            {
+                restoreIdleHud = true;
+                Game1.displayHUD = false;
+            }
+            if (idle.CaptionOpacity <= 0)
+                return;
+        }
         if (Game1.displayFarmer)
-            renderer!.Draw(e.SpriteBatch, Game1.player, playback!.Lyrics, config.Style);
+            renderer!.Draw(e.SpriteBatch, Game1.player, playback!.Lyrics, config.Style, idle.CaptionOpacity);
     }
 
     private void OnRendered(object? sender, RenderedEventArgs e)
     {
-        if (CinematicActive && Context.ScreenId == 0 && CanShowCinematic)
-        {
-            int screenHeight = Context.IsSplitScreen
-                ? Game1.game1.localMultiplayerWindow.Height
-                : e.SpriteBatch.GraphicsDevice.PresentationParameters.BackBufferHeight;
+        if (Context.ScreenId != 0)
+            return;
+        RestoreIdleHud();
+        if ((!CinematicActive && !idle.Active) || !CanShowCinematic || Game1.game1.takingMapScreenshot)
+            return;
+        int screenHeight = Context.IsSplitScreen
+            ? Game1.game1.localMultiplayerWindow.Height
+            : e.SpriteBatch.GraphicsDevice.PresentationParameters.BackBufferHeight;
+        if (CinematicActive)
             renderer!.DrawCinematic(e.SpriteBatch, playback!.Lyrics, config!.Style, screenHeight,
                 cinematicEntryElapsedMs / CinematicEntryMs);
-        }
+        else
+            idleLyrics?.Draw(renderer!, e.SpriteBatch, idle, config!, screenHeight, idleCamera!.LyricsOnLeft);
+    }
+
+    private void SaveIdleSettings(IdleSettings settings)
+    {
+        if (config!.Idle == settings)
+            return;
+        config.Idle = settings;
+        WriteConfig("idle mode");
     }
 
     private void SaveCinematicEntry(bool enabled)

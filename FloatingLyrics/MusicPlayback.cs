@@ -41,6 +41,8 @@ internal sealed class MusicPlayback : IDisposable
     public bool CanChangeTrack => queue.Count > 1;
     public MusicSong QueuedSong(int index) => queue[index];
     public LyricTransition Lyrics { get; }
+    public LrcTimeline Timeline => timeline;
+    public bool LoadingLyrics => Status == PlaybackStatus.Opening || lyricsRequest is not null || layoutRequest is not null;
 
     public int Volume
     {

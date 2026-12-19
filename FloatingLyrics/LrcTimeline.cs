@@ -19,7 +19,15 @@ internal sealed class LrcTimeline
 
     private readonly LyricCue[] lines;
 
-    private LrcTimeline(LyricCue[] lines) => this.lines = lines;
+    // Empty timestamp markers end the highlight during an instrumental break,
+    // but don't take up rows in the scrolling view.
+    public IReadOnlyList<LyricCue> Verses { get; }
+
+    private LrcTimeline(LyricCue[] lines)
+    {
+        this.lines = lines;
+        Verses = Array.FindAll(lines, static cue => cue.Text.Length != 0);
+    }
 
     public static LrcTimeline Parse(string content)
     {
@@ -65,19 +73,27 @@ internal sealed class LrcTimeline
         return new LrcTimeline(cues.ToArray());
     }
 
-    public LyricCue? At(long positionMs, out long? nextChangeMs)
+    private static int UpperBound(IReadOnlyList<LyricCue> cues, long positionMs)
     {
         int low = 0;
-        int high = lines.Length;
+        int high = cues.Count;
         while (low < high)
         {
             int middle = low + (high - low) / 2;
-            if (lines[middle].StartMs <= positionMs)
+            if (cues[middle].StartMs <= positionMs)
                 low = middle + 1;
             else
                 high = middle;
         }
 
+        return low;
+    }
+
+    public int VerseAt(long positionMs) => UpperBound(Verses, positionMs) - 1;
+
+    public LyricCue? At(long positionMs, out long? nextChangeMs)
+    {
+        int low = UpperBound(lines, positionMs);
         nextChangeMs = low < lines.Length ? lines[low].StartMs : null;
         return low == 0 || lines[low - 1].Text.Length == 0 ? null : lines[low - 1];
     }

@@ -7,6 +7,12 @@ namespace FloatingLyrics;
 
 internal enum LyricParticleStyle { Default, Spring, Summer, Fall, Winter }
 
+internal readonly record struct IdleSettings(bool Enabled, int DelaySeconds, bool PlayerOnRight)
+{
+    public const int MaxDelay = 3600;
+    public static readonly IdleSettings Default = new(true, 90, true);
+}
+
 internal readonly record struct LyricStyle(int FontSize, Color TextColor, int Glow, Color GlowColor,
     int OutlineWidth, Color OutlineColor)
 {
@@ -41,6 +47,25 @@ internal sealed class ModConfig
     public bool AnimateCinematicEntry { get; set; } = true;
     public bool HideLyricsDuringCutscenes { get; set; }
     public bool AnimateLyrics { get; set; } = true;
+    internal IdleSettings Idle { get; set; } = IdleSettings.Default;
+    public bool EnableIdleMode
+    {
+        get => Idle.Enabled;
+        set => Idle = Idle with { Enabled = value };
+    }
+
+    public int IdleDelaySeconds
+    {
+        get => Idle.DelaySeconds;
+        set => Idle = Idle with { DelaySeconds = Math.Clamp(value, 1, IdleSettings.MaxDelay) };
+    }
+
+    public bool IdlePlayerOnRight
+    {
+        get => Idle.PlayerOnRight;
+        set => Idle = Idle with { PlayerOnRight = value };
+    }
+
     public int MusicVolume
     {
         get => musicVolume;

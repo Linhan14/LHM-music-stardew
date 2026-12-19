@@ -50,14 +50,14 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private TrackTable libraryTable;
 
     private bool IsLibraryPage => page is PlayerPage.Search or PlayerPage.Playlists;
-    public bool CanUseCinematicShortcut => page == PlayerPage.Settings && !queueOpen && editingShortcut is null &&
-        IsGroupVisible(SettingsGroup.Cinematic);
+    public bool CanUseCinematicShortcut => page == PlayerPage.Settings && delayInput is null && !queueOpen && editingShortcut is null &&
+        editingColor is null && !scrollGrab.HasValue;
 
     public PlayerMenu(MusicPlayback playback, LyricRenderer renderer, GameText text, ITranslationHelper translations, MusicService netEase,
         MusicService qqMusic, ModConfig config, Action<MusicProvider> saveProvider, Action<LyricStyle> saveStyle,
         Action<LyricParticleStyle> saveParticleStyle, Action<int> saveVolume, bool cinematicActive, Action toggleCinematicMode,
         Action<bool> saveCinematicEntry, Action<bool> saveHideLyricsDuringCutscenes,
-        Func<SButton, SButton, bool> saveShortcuts, Action<string> warn)
+        Func<SButton, SButton, bool> saveShortcuts, Action<IdleSettings> saveIdle, Action<string> warn)
     {
         this.playback = playback;
         this.renderer = renderer;
@@ -75,6 +75,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         this.saveCinematicEntry = saveCinematicEntry;
         this.saveHideLyricsDuringCutscenes = saveHideLyricsDuringCutscenes;
         this.saveShortcuts = saveShortcuts;
+        this.saveIdle = saveIdle;
         this.warn = warn;
 
         searchBox = new TextBox(Game1.content.Load<Texture2D>("LooseSprites/textBox"), null, Game1.smallFont, Ink)
@@ -94,9 +95,12 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void receiveLeftClick(int x, int y, bool playSound = true)
     {
-        if (EditingColorValue && !styleArea.Contains(x, y))
+        if (delayInput is not null && (!settingsView.Contains(x, y) || !delayValue.Contains(x, y)))
+            FinishDelay();
+        if (EditingColorValue && (!settingsView.Contains(x, y) || !styleArea.Contains(x, y)))
             FinishColorInput();
-        if (editingShortcut.HasValue && !playerShortcutRow.Contains(x, y) && !cinematicShortcutRow.Contains(x, y))
+        if (editingShortcut.HasValue && (!settingsView.Contains(x, y) ||
+            (!playerShortcutRow.Contains(x, y) && !cinematicShortcutRow.Contains(x, y))))
             CancelShortcutEdit();
         if (close.Contains(x, y))
         {
@@ -110,7 +114,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
                 if (page == PlayerPage.Settings)
                     CloseSettings();
                 else
-                    OpenSettings(SettingsGroup.Shortcuts);
+                    OpenSettings();
             }
             else if (page == PlayerPage.Settings)
                 ClickSettings(x, y);
@@ -142,7 +146,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         }
         if (settingsTab.Contains(x, y))
         {
-            OpenSettings(page == PlayerPage.Settings ? settingsGroup : SettingsGroup.Style);
+            OpenSettings();
             return;
         }
         if (!accountOpen && page == PlayerPage.Search && searchField.Contains(x, y) && (!queueOpen || !queuePanel.Contains(x, y)))
@@ -192,7 +196,9 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void leftClickHeld(int x, int y)
     {
-        if (draggingColor)
+        if (scrollGrab.HasValue)
+            DragSettingsScroll(y);
+        else if (draggingColor)
             PreviewColorAt(x);
         else if (draggingVolume)
             SetVolumeAt(x);
@@ -202,6 +208,12 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void releaseLeftClick(int x, int y)
     {
+        if (scrollGrab.HasValue)
+        {
+            DragSettingsScroll(y);
+            scrollGrab = null;
+            return;
+        }
         if (draggingColor)
         {
             PreviewColorAt(x);
@@ -224,9 +236,22 @@ internal sealed partial class PlayerMenu : IClickableMenu
     public override void receiveScrollWheelAction(int direction)
     {
         if (page == PlayerPage.Settings && !queueOpen && (!ShowSidebar || !accountOpen) &&
-            IsGroupVisible(SettingsGroup.Style) && styleArea.Contains(hover) && !draggingVolume && !dragPosition.HasValue)
+            !draggingVolume && !dragPosition.HasValue && !draggingColor && !scrollGrab.HasValue &&
+            settingsScrollRegion.Contains(hover))
         {
-            ScrollStyle(Math.Sign(direction));
+            // Normal wheel movement always scrolls, even if a numeric control passes under the cursor.
+            bool adjust = Game1.oldKBState.IsKeyDown(Keys.LeftShift) || Game1.oldKBState.IsKeyDown(Keys.RightShift);
+            if (adjust)
+                settingsTarget = settingsScroll;
+            if (adjust && settingsView.Contains(hover) && idleDelayRow.Contains(hover))
+            {
+                FocusSettingsGroup(SettingsGroup.Idle);
+                AdjustIdleDelay(Math.Sign(direction));
+            }
+            else if (adjust && settingsView.Contains(hover) && styleArea.Contains(hover))
+                ScrollStyle(Math.Sign(direction));
+            else
+                ScrollSettings(-Math.Sign(direction) * Math.Min(96, Math.Max(30, settingsView.Height / 2)));
             return;
         }
         if (!ShowSidebar || draggingVolume || dragPosition.HasValue)
@@ -339,6 +364,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
     {
         base.update(time);
         AdvanceParticlePreview(time);
+        AdvanceSettingsScroll(time);
         if (choosingProvider)
             return;
         UpdateAccount();
@@ -366,6 +392,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     protected override void cleanupBeforeExit()
     {
+        FinishDelay();
         FinishColorInput();
         FinishColorDrag();
         FinishVolumeDrag();
@@ -373,6 +400,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         CancelRequest();
         CloseAccountPanel();
         ReleaseSettingsPreview();
+        settingsClip.Dispose();
         base.cleanupBeforeExit();
     }
 

@@ -67,21 +67,20 @@ internal sealed partial class PlayerMenu
     {
         string message = shortcutNotice ?? (editingShortcut.HasValue ? "shortcuts.capture" : "shortcuts.hint");
         Color color = shortcutNotice is null ? MutedInk : shortcutNotice == "shortcuts.saved" ? AccentHover : ErrorInk;
-        DrawLabel(b, T(message), shortcutHint, color, 0.84f, shrinkToFit: true);
+        DrawLabel(b, T(message), shortcutHint, color, 0.76f, shrinkToFit: true);
         DrawShortcutRow(b, playerShortcutRow, T("shortcuts.player"), config.OpenMenuKey, Shortcut.Player);
         DrawShortcutRow(b, cinematicShortcutRow, T("nav.cinematic"), config.CinematicModeKey, Shortcut.Cinematic);
-        DrawButton(b, resetShortcuts, T("shortcuts.reset"), true);
+        DrawSettingAction(b, resetShortcuts, T("shortcuts.reset"));
     }
 
     private void DrawShortcutRow(SpriteBatch b, Rectangle row, string label, SButton button, Shortcut target)
     {
         bool editing = editingShortcut == target;
         bool focused = settingsGroup == SettingsGroup.Shortcuts && shortcutFocus == target;
-        FillRounded(b, row, focused || row.Contains(hover) ? PlayingBackground : HoverBackground, 8);
-        int keyWidth = Math.Min(158, row.Width * 45 / 100);
-        var key = new Rectangle(row.Right - keyWidth - 4, row.Y + 4, keyWidth, row.Height - 8);
-        var name = new Rectangle(row.X + 12, row.Y, key.X - row.X - 18, row.Height);
-        DrawLabel(b, label, name, Ink, 0.90f, shrinkToFit: true);
+        int keyWidth = Math.Min(156, row.Width * 45 / 100);
+        var key = new Rectangle(row.Right - keyWidth, row.Y, keyWidth, row.Height);
+        var name = new Rectangle(row.X, row.Y, key.X - row.X - 8, row.Height);
+        DrawLabel(b, label, name, focused || row.Contains(hover) ? AccentHover : Ink, 0.88f, shrinkToFit: true);
         string value = editing ? T("shortcuts.waiting") : button == SButton.None ? T("shortcuts.none") : button.ToString();
         DrawSettingChoice(b, key, value, selected: editing);
     }
