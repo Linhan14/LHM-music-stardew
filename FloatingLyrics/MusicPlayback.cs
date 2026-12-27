@@ -4,7 +4,7 @@ internal enum PlaybackStatus { Idle, Opening, Playing, Paused, Ended, Error }
 
 internal sealed class MusicPlayback : IDisposable
 {
-    private IMusicCatalog catalog;
+    private IPlayableMusicCatalog? catalog;
     private readonly MusicAudioDownload download = new();
     private readonly bool animateLyrics;
     private readonly Action<string> warn;
@@ -15,15 +15,15 @@ internal sealed class MusicPlayback : IDisposable
     private Task<LrcTimeline>? layoutRequest;
     private LyricLayout? requestedLayout;
     private MusicAudioTrack? audio;
-    private long? seekTarget;
+    private readonly SpicaPlaybackClock clock = new();
     private LrcTimeline timeline = LrcTimeline.Empty;
     private readonly PlaybackQueue queue = new();
     private int failedOpenings;
     private int volume = 100;
 
-    public MusicPlayback(IMusicCatalog catalog, bool animateLyrics, LyricTransition lyrics, Action<string> warn)
+    public MusicPlayback(IMusicCatalog? catalog, bool animateLyrics, LyricTransition lyrics, Action<string> warn)
     {
-        this.catalog = catalog;
+        this.catalog = catalog as IPlayableMusicCatalog;
         this.animateLyrics = animateLyrics;
         Lyrics = lyrics;
         this.warn = warn;
@@ -31,9 +31,10 @@ internal sealed class MusicPlayback : IDisposable
 
     public MusicSong? Song { get; private set; }
     public PlaybackStatus Status { get; private set; }
-    public long PositionMs { get; private set; }
+    public long PositionMs => Status == PlaybackStatus.Ended ? DurationMs : clock.PositionMs;
     public long DurationMs { get; private set; }
-    public bool CanSeek => audio is not null && seekTarget is null && Status is PlaybackStatus.Playing or PlaybackStatus.Paused;
+    public bool CanSeek => DurationMs > 0 && Status is PlaybackStatus.Opening or PlaybackStatus.Playing or PlaybackStatus.Paused;
+    public bool WantsPlaying => clock.WantsPlaying;
     public string? NoticeKey { get; private set; }
     public int QueueCount => queue.Count;
     public int QueueIndex => queue.Index;
@@ -54,10 +55,10 @@ internal sealed class MusicPlayback : IDisposable
         }
     }
 
-    public void SelectCatalog(IMusicCatalog selected)
+    public void SelectCatalog(IMusicCatalog? selected)
     {
         Stop();
-        catalog = selected;
+        catalog = selected as IPlayableMusicCatalog;
     }
 
     public void Play(MusicSong song)
@@ -69,6 +70,8 @@ internal sealed class MusicPlayback : IDisposable
 
     public bool PlayPlaylist(IEnumerable<MusicSong> songs, MusicSong? startAt = null)
     {
+        if (catalog is null)
+            return false;
         MusicSong[] playable = songs.Where(song => song.CanPlay).ToArray();
         if (playable.Length == 0)
             return false;
@@ -99,26 +102,31 @@ internal sealed class MusicPlayback : IDisposable
 
     public void TogglePause()
     {
-        if (Song is not { } song || seekTarget is not null || audio?.Completion is { IsCompleted: true })
+        if (Song is not { } song)
             return;
 
         try
         {
-            switch (Status)
+            if (Status is PlaybackStatus.Ended or PlaybackStatus.Error)
             {
-                case PlaybackStatus.Playing:
-                    audio!.Pause();
-                    Status = PlaybackStatus.Paused;
-                    break;
-                case PlaybackStatus.Paused:
-                    audio!.Play();
-                    Status = PlaybackStatus.Playing;
-                    break;
-                case PlaybackStatus.Ended or PlaybackStatus.Error:
-                    failedOpenings = 0;
-                    StartSong(song);
-                    break;
+                failedOpenings = 0;
+                StartSong(song);
+                return;
             }
+            // Keep the most recent command while opening a track or waiting for the old run to stop.
+            if (!clock.Seeking && audio?.Completion is { IsCompleted: true })
+                return;
+            clock.SetPlaying(!clock.WantsPlaying);
+            if (clock.Preparing)
+                return;
+            if (!clock.Seeking && audio is not null)
+            {
+                if (clock.WantsPlaying)
+                    audio.Play();
+                else
+                    audio.Pause();
+            }
+            Status = clock.WantsPlaying ? PlaybackStatus.Playing : PlaybackStatus.Paused;
         }
         catch (Exception error)
         {
@@ -133,8 +141,9 @@ internal sealed class MusicPlayback : IDisposable
 
         try
         {
-            seekTarget = Math.Clamp(positionMs, 0, DurationMs - 1);
-            if (audio!.Completion is { IsCompleted: false })
+            bool stopping = clock.Seeking;
+            clock.Seek(positionMs);
+            if (!stopping && audio?.Completion is { IsCompleted: false })
                 audio.RequestStop();
         }
         catch (Exception error)
@@ -164,8 +173,12 @@ internal sealed class MusicPlayback : IDisposable
                 audio = track;
                 DurationMs = track.DurationMs;
                 audio.SetVolume(Volume);
-                audio.Play();
-                Status = PlaybackStatus.Playing;
+                long start = clock.Attach(DurationMs);
+                if (start > 0)
+                    audio.Reposition(start);
+                if (clock.WantsPlaying)
+                    audio.Play();
+                Status = clock.WantsPlaying ? PlaybackStatus.Playing : PlaybackStatus.Paused;
                 failedOpenings = 0;
                 lyricsRequest = FetchLyricsAsync(Song!, lifetime!.Token);
             }
@@ -180,15 +193,14 @@ internal sealed class MusicPlayback : IDisposable
             }
 
             var run = audio.Completion;
-            bool snap = seekTarget is { } && (run is null || run.IsCompleted);
+            bool snap = clock.Seeking && (run is null || run.IsCompleted);
             if (snap)
             {
-                audio.Reposition(seekTarget!.Value);
-                seekTarget = null;
-                if (Status == PlaybackStatus.Playing)
+                audio.Reposition(clock.Attach(DurationMs));
+                if (clock.WantsPlaying)
                     audio.Play();
             }
-            else if (seekTarget is not null)
+            else if (clock.Seeking)
                 return;
             else if (run is { IsCompletedSuccessfully: true })
             {
@@ -199,10 +211,11 @@ internal sealed class MusicPlayback : IDisposable
                 return;
             }
 
-            PositionMs = audio.PositionMs;
+            clock.Tick(audio.PositionMs);
             bool reflowed = UpdateLyricLayout(layout);
             LyricCue? cue = timeline.At(PositionMs, out long? nextChangeMs);
-            Lyrics.SetLine(cue, instant: snap || reflowed || !animateLyrics);
+            float fraction = cue is { } line ? SpicaLyricTiming.Progress(line, PositionMs, nextChangeMs ?? DurationMs) : 1;
+            Lyrics.SetLine(cue, instant: snap || reflowed || !animateLyrics, sungFraction: fraction);
             if (cinematicMode && animateLyrics)
                 Lyrics.UpdateCinematicDissolve(PositionMs, Math.Min(nextChangeMs ?? DurationMs, DurationMs));
         }
@@ -231,7 +244,7 @@ internal sealed class MusicPlayback : IDisposable
     {
         Reset(preserveDissolve);
         Song = song;
-        if (!song.CanPlay)
+        if (!song.CanPlay || catalog is null)
         {
             Fail("online.unavailable");
             return;
@@ -240,17 +253,18 @@ internal sealed class MusicPlayback : IDisposable
         lifetime = new CancellationTokenSource();
         CancellationToken token = lifetime.Token;
         Status = PlaybackStatus.Opening;
-        IMusicCatalog source = catalog;
+        DurationMs = Math.Max(0, song.DurationMs);
+        clock.Begin(DurationMs);
+        IPlayableMusicCatalog source = catalog;
         opening = Task.Run(() => PrepareAsync(source, song, token));
     }
 
-    private async Task<OpenResult> PrepareAsync(IMusicCatalog source, MusicSong song, CancellationToken token)
+    private async Task<OpenResult> PrepareAsync(IPlayableMusicCatalog source, MusicSong song, CancellationToken token)
     {
-        MemoryStream? content = null;
+        Stream? content = null;
         try
         {
-            Uri address = await source.GetStreamAddressAsync(song, token).ConfigureAwait(false);
-            content = await download.DownloadAsync(address, source.Provider, token).ConfigureAwait(false);
+            content = await source.OpenAudioAsync(song, download, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             var track = new MusicAudioTrack(content, warn);
             content = null;
@@ -278,7 +292,7 @@ internal sealed class MusicPlayback : IDisposable
     {
         try
         {
-            return await catalog.GetLyricsAsync(song, token).ConfigureAwait(false);
+            return catalog is { } source ? await source.GetLyricsAsync(song, token).ConfigureAwait(false) : LrcTimeline.Empty;
         }
         catch (OperationCanceledException) { return LrcTimeline.Empty; }
         catch (Exception error)
@@ -329,9 +343,9 @@ internal sealed class MusicPlayback : IDisposable
         Lyrics.SetLine(null, instant: !animateLyrics);
         if (Mode == PlaybackMode.RepeatOne || queue.Count == 1)
         {
-            audio!.Reposition(0);
+            clock.Begin(DurationMs);
+            audio!.Reposition(clock.Attach(DurationMs));
             audio.Play();
-            PositionMs = 0;
             return;
         }
 
@@ -342,7 +356,6 @@ internal sealed class MusicPlayback : IDisposable
         }
 
         ReleaseTrack();
-        PositionMs = DurationMs;
         Status = PlaybackStatus.Ended;
     }
 
@@ -373,7 +386,7 @@ internal sealed class MusicPlayback : IDisposable
     private void Reset(bool preserveDissolve = false)
     {
         ReleaseTrack();
-        PositionMs = DurationMs = 0;
+        DurationMs = 0;
         NoticeKey = null;
         if (!preserveDissolve)
             Lyrics.SetLine(null, instant: true);
@@ -389,7 +402,7 @@ internal sealed class MusicPlayback : IDisposable
         opening = null;
         audio?.Dispose();
         audio = null;
-        seekTarget = null;
+        clock.Stop();
         lyricsRequest = null;
         sourceLyrics = null;
         layoutRequest = null;

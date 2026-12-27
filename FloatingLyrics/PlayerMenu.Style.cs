@@ -7,7 +7,9 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu
 {
-    private enum StyleControl { FontSize, OutlineWidth, Glow, TextColor, GlowColor, OutlineColor }
+    private enum StyleControl { KeepLevel, FontSize, OutlineWidth, Glow, TextColor, GlowColor, OutlineColor }
+    private const int StyleRowCount = (int)StyleControl.OutlineColor + 1;
+    private const int ColorPickerRowCount = 4;
 
     private static readonly string[] ColorLabels = { "style.text-color", "style.glow-color", "style.outline-color" };
     private static readonly Color[] Presets =
@@ -23,10 +25,11 @@ internal sealed partial class PlayerMenu
     private readonly Rectangle[] colorSliders = new Rectangle[3];
     private Rectangle styleStage;
     private Rectangle styleAction;
+    private Rectangle keepLevelRow;
     private Rectangle fontSizeRow;
     private Rectangle outlineRow;
     private Rectangle glowLabel;
-    private StyleControl styleFocus;
+    private StyleControl styleFocus = StyleControl.FontSize;
     private StyleControl? editingColor;
     private int colorChannel;
     private string? colorInput;
@@ -55,14 +58,15 @@ internal sealed partial class PlayerMenu
             return;
         }
 
-        fontSizeRow = Row(0);
-        outlineRow = Row(1);
+        keepLevelRow = Row((int)StyleControl.KeepLevel);
+        fontSizeRow = Row((int)StyleControl.FontSize);
+        outlineRow = Row((int)StyleControl.OutlineWidth);
         int levelsWidth = Math.Min(360, rows.Width - Math.Min(104, rows.Width / 3));
-        glowLabel = new Rectangle(rows.X, Row(2).Y, rows.Width - levelsWidth - 6, SettingsRowHeight);
+        glowLabel = new Rectangle(rows.X, Row((int)StyleControl.Glow).Y, rows.Width - levelsWidth - 6, SettingsRowHeight);
         var levels = new Rectangle(rows.Right - levelsWidth, glowLabel.Y, levelsWidth, SettingsRowHeight);
         LayoutChoices(glowChoices, levels, glowChoices.Length, levels.Y, SettingsRowHeight, rows.Width < 400 ? 2 : 4);
         for (int i = 0; i < colorButtons.Length; i++)
-            colorButtons[i] = Row(i + 3);
+            colorButtons[i] = Row((int)StyleControl.TextColor + i);
     }
 
     private static (Rectangle Label, Rectangle Minus, Rectangle Value, Rectangle Plus) Stepper(Rectangle row)
@@ -84,8 +88,14 @@ internal sealed partial class PlayerMenu
         }
         if (styleAction.Contains(x, y))
         {
-            saveStyle(LyricStyle.Default);
+            saveStyle(LyricStyle.Default with { KeepFloatingLyricsLevel = config.KeepFloatingLyricsLevel });
             styleFocus = StyleControl.Glow;
+            return;
+        }
+        if (keepLevelRow.Contains(x, y))
+        {
+            styleFocus = StyleControl.KeepLevel;
+            ToggleKeepLevel();
             return;
         }
         if (fontSizeRow.Contains(x, y) || outlineRow.Contains(x, y))
@@ -150,6 +160,9 @@ internal sealed partial class PlayerMenu
         AdjustStyle(delta);
     }
 
+    private void ToggleKeepLevel() =>
+        saveStyle(config.Style with { KeepFloatingLyricsLevel = !config.KeepFloatingLyricsLevel });
+
     private void AdjustStyle(int delta)
     {
         LyricStyle style = config.Style;
@@ -165,8 +178,13 @@ internal sealed partial class PlayerMenu
     {
         if (key is Keys.Up or Keys.Down)
         {
-            const int count = (int)StyleControl.OutlineColor + 1;
-            styleFocus = (StyleControl)(((int)styleFocus + (key == Keys.Up ? count - 1 : 1)) % count);
+            int step = key == Keys.Up ? StyleRowCount - 1 : 1;
+            styleFocus = (StyleControl)(((int)styleFocus + step) % StyleRowCount);
+            return true;
+        }
+        if (styleFocus == StyleControl.KeepLevel && key is Keys.Enter or Keys.Space or Keys.Left or Keys.Right)
+        {
+            ToggleKeepLevel();
             return true;
         }
         if (key == Keys.Enter)
@@ -202,6 +220,8 @@ internal sealed partial class PlayerMenu
         }
         DrawSettingAction(b, styleAction, T(styleAction.Width < 90 ? "style.reset-short" : "style.reset"));
         LyricStyle style = config.Style;
+        string keepLevelTitle = T(keepLevelRow.Width < 260 ? "style.keep-level-short" : "style.keep-level");
+        DrawToggleRow(b, keepLevelRow, keepLevelTitle, style.KeepFloatingLyricsLevel, IsStyleFocused(StyleControl.KeepLevel));
         DrawStepper(b, fontSizeRow, StyleControl.FontSize, T("style.size"), style.FontSize.ToString());
         DrawStepper(b, outlineRow, StyleControl.OutlineWidth, T("style.outline"),
             style.OutlineWidth == 0 ? T("settings.off") : style.OutlineWidth.ToString());
@@ -256,8 +276,9 @@ internal sealed partial class PlayerMenu
         FinishColorInput();
         FinishColorDrag();
         editingColor = null;
-        // The picker replaces six rows with four. Keep the group clicked below it under the pointer.
-        SetSettingsScroll(keepFollowingRows ? settingsScroll + 2 * SettingsRowStep : settingsScroll);
+        // Keep the group clicked below the picker under the pointer when the style rows return.
+        int restoredHeight = (StyleRowCount - ColorPickerRowCount) * SettingsRowStep;
+        SetSettingsScroll(keepFollowingRows ? settingsScroll + restoredHeight : settingsScroll);
     }
 
     private static Color ColorFor(LyricStyle style, StyleControl control) => control switch

@@ -6,9 +6,16 @@ using Microsoft.Web.WebView2.Core;
 
 namespace FloatingLyrics;
 
-internal sealed class NeteaseBrowserLogin
+internal sealed record LoginSite(Uri Home, Func<string, bool> AllowHost,
+    Func<IEnumerable<CoreWebView2Cookie>, string?> ReadSession)
 {
-    private const string Home = "https://music.163.com/";
+    public bool Allows(string address) => Uri.TryCreate(address, UriKind.Absolute, out Uri? uri) &&
+        uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+        AllowHost(uri.IdnHost);
+}
+
+internal sealed class MusicBrowserLogin
+{
     private const uint WsExAppWindow = 0x00040000;
     private const uint WsOverlappedWindow = 0x00CF0000;
     private const uint Resize = 0x0005;
@@ -21,11 +28,13 @@ internal sealed class NeteaseBrowserLogin
 
     private readonly string loaderDirectory;
     private readonly string profileDirectory;
+    private readonly LoginSite site;
 
-    public NeteaseBrowserLogin(string loaderDirectory, string profileDirectory)
+    public MusicBrowserLogin(string loaderDirectory, string profileDirectory, LoginSite site)
     {
         this.loaderDirectory = loaderDirectory;
         this.profileDirectory = profileDirectory;
+        this.site = site;
     }
 
     public async Task<MusicLogin> OpenAsync(string title, Func<string, CancellationToken, Task<MusicLogin?>> verify,
@@ -34,7 +43,7 @@ internal sealed class NeteaseBrowserLogin
         await WindowSlot.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var window = new SignInWindow(title, loaderDirectory, profileDirectory, verify, token);
+            var window = new SignInWindow(title, loaderDirectory, profileDirectory, site, verify, token);
             var thread = new Thread(window.Run) { Name = "LHM music web sign-in", IsBackground = true };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
@@ -51,6 +60,7 @@ internal sealed class NeteaseBrowserLogin
         private readonly string title;
         private readonly string loaderDirectory;
         private readonly string profileDirectory;
+        private readonly LoginSite site;
         private readonly Func<string, CancellationToken, Task<MusicLogin?>> verify;
         private readonly CancellationToken caller;
         private readonly TaskCompletionSource<MusicLogin> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -62,11 +72,12 @@ internal sealed class NeteaseBrowserLogin
         private Exception? failure;
 
         public SignInWindow(string title, string loaderDirectory, string profileDirectory,
-            Func<string, CancellationToken, Task<MusicLogin?>> verify, CancellationToken caller)
+            LoginSite site, Func<string, CancellationToken, Task<MusicLogin?>> verify, CancellationToken caller)
         {
             this.title = title;
             this.loaderDirectory = loaderDirectory;
             this.profileDirectory = profileDirectory;
+            this.site = site;
             this.verify = verify;
             this.caller = caller;
         }
@@ -75,7 +86,7 @@ internal sealed class NeteaseBrowserLogin
 
         public void Run()
         {
-            string className = "LhmNeteaseSignIn" + Guid.NewGuid().ToString("N");
+            string className = "LhmMusicSignIn" + Guid.NewGuid().ToString("N");
             IntPtr instance = GetModuleHandle(null);
             WindowProcedure procedure = OnMessage;
             var options = new WindowClass
@@ -157,14 +168,14 @@ internal sealed class NeteaseBrowserLogin
 
                 CoreWebView2 view = controller.CoreWebView2;
                 Configure(view);
-                view.Navigate(Home);
+                view.Navigate(site.Home.AbsoluteUri);
                 controller.IsVisible = true;
                 ShowWindow(handle, 1);
                 SetForegroundWindow(handle);
                 controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
                 login = await WaitForLoginAsync(view, token);
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (WebView2RuntimeNotFoundException)
             {
                 failure = new MusicServiceException("account.web-runtime");
@@ -194,11 +205,11 @@ internal sealed class NeteaseBrowserLogin
             view.Settings.IsWebMessageEnabled = false;
             view.Settings.IsPasswordAutosaveEnabled = false;
             view.Settings.IsGeneralAutofillEnabled = false;
-            view.NavigationStarting += (_, args) => args.Cancel = !IsNetEasePage(args.Uri);
+            view.NavigationStarting += (_, args) => args.Cancel = !site.Allows(args.Uri);
             view.NewWindowRequested += (_, args) =>
             {
                 args.Handled = true;
-                if (IsNetEasePage(args.Uri))
+                if (site.Allows(args.Uri))
                     view.Navigate(args.Uri);
             };
             view.DownloadStarting += (_, args) => args.Cancel = true;
@@ -219,13 +230,12 @@ internal sealed class NeteaseBrowserLogin
             while (true)
             {
                 await Task.Delay(1_400, token);
-                if (!Uri.TryCreate(view.Source, UriKind.Absolute, out Uri? source) || source.IdnHost != "music.163.com")
+                if (!site.Allows(view.Source) || new Uri(view.Source).IdnHost != site.Home.IdnHost)
                     continue;
 
-                List<CoreWebView2Cookie> cookies = await view.CookieManager.GetCookiesAsync(Home);
+                List<CoreWebView2Cookie> cookies = await view.CookieManager.GetCookiesAsync(site.Home.AbsoluteUri);
                 token.ThrowIfCancellationRequested();
-                string? session = NeteaseAccount.SelectCookie(cookies.Where(cookie => cookie.Name is "MUSIC_U" or "__csrf")
-                    .Select(cookie => $"{cookie.Name}={cookie.Value}"));
+                string? session = site.ReadSession(cookies);
                 if (session is null || (session == lastSession && Environment.TickCount64 < nextCheckAt))
                     continue;
 
@@ -270,11 +280,6 @@ internal sealed class NeteaseBrowserLogin
             }
         }
     }
-
-    private static bool IsNetEasePage(string address) => Uri.TryCreate(address, UriKind.Absolute, out Uri? uri) &&
-        uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
-        (uri.IdnHost == "music.163.com" || uri.IdnHost.EndsWith(".music.163.com", StringComparison.Ordinal) ||
-         uri.IdnHost is "reg.163.com" or "id.163.com" or "passport.163.com" or "qa-yyy.igame.163.com");
 
     private sealed class WindowContext : SynchronizationContext
     {

@@ -6,7 +6,7 @@
     <SelfContained>false</SelfContained>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <EnableHarmony>true</EnableHarmony>
     <EnableModDeploy>false</EnableModDeploy>
     <BundleExtraAssemblies>System, ThirdParty</BundleExtraAssemblies>
@@ -38,6 +38,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Art\ProviderMaple.zip" LogicalName="FloatingLyrics.ProviderMaple.zip" />
+    <EmbeddedResource Include="Art\MapleScan.zip" LogicalName="FloatingLyrics.MapleScan.zip" />
+    <EmbeddedResource Include="Art\PlayerGarden.zip" LogicalName="FloatingLyrics.PlayerGarden.zip" />
     <None Update="licenses\*.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

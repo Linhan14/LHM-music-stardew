@@ -12,8 +12,8 @@ public sealed class ModEntry : Mod
     private MusicPlayback? playback;
     private NeteaseWeb? web;
     private QqMusicWeb? qqWeb;
-    private MusicService? netEase;
-    private MusicService? qqMusic;
+    private KuGouLiteAccount? kuGouAccount;
+    private IReadOnlyDictionary<MusicProvider, MusicService>? services;
     private LyricRenderer? renderer;
     private GameText? text;
     private ModConfig? config;
@@ -43,13 +43,18 @@ public sealed class ModEntry : Mod
         web = new NeteaseWeb();
         qqWeb = new QqMusicWeb();
         string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LHM music");
-        var netEaseAccount = new NeteaseAccount(web, Path.Combine(appData, "NetEase", "session.dat"),
-            Path.Combine(helper.DirectoryPath, "assets", "webview2"), LogWarning);
+        string loaderDirectory = Path.Combine(helper.DirectoryPath, "assets", "webview2");
+        var netEaseAccount = new NeteaseAccount(web, Path.Combine(appData, "NetEase", "session.dat"), loaderDirectory, LogWarning);
         var qqAccount = new QqMusicAccount(qqWeb, Path.Combine(appData, "QQMusic", "session.dat"), LogWarning);
-        netEase = new MusicService(netEaseAccount, new NeteaseCatalog(web, netEaseAccount));
-        qqMusic = new MusicService(qqAccount, new QqMusicCatalog(qqWeb, qqAccount, LogWarning));
+        kuGouAccount = new KuGouLiteAccount(Path.Combine(appData, "KuGouLite", "session.dat"), LogWarning);
+        services = new Dictionary<MusicProvider, MusicService>
+        {
+            [MusicProvider.NetEase] = new(netEaseAccount, new NeteaseCatalog(web, netEaseAccount)),
+            [MusicProvider.QqMusic] = new(qqAccount, new QqMusicCatalog(qqWeb, qqAccount, LogWarning)),
+            [MusicProvider.KuGouLite] = new(kuGouAccount, new KuGouLiteCatalog(kuGouAccount))
+        };
         var lyrics = new LyricTransition(() => settings.ResolveParticleSeason(Game1.Date.Season));
-        IMusicCatalog initialCatalog = settings.Provider == MusicProvider.QqMusic ? qqMusic.Catalog : netEase.Catalog;
+        IMusicCatalog? initialCatalog = services.GetValueOrDefault(settings.Provider)?.Catalog;
         playback = new MusicPlayback(initialCatalog, settings.AnimateLyrics, lyrics, LogWarning)
         {
             Volume = settings.PlaybackVolume
@@ -79,6 +84,7 @@ public sealed class ModEntry : Mod
             playback?.Dispose();
             web?.Dispose();
             qqWeb?.Dispose();
+            kuGouAccount?.Dispose();
             renderer?.Dispose();
             text?.Dispose();
         }
@@ -136,7 +142,7 @@ public sealed class ModEntry : Mod
         else if (Context.IsPlayerFree)
         {
             Helper.Input.Suppress(button);
-            Game1.activeClickableMenu = new PlayerMenu(playback!, renderer!, text!, Helper.Translation, netEase!, qqMusic!, config!,
+            Game1.activeClickableMenu = new PlayerMenu(playback!, renderer!, text!, Helper.Translation, services!, config!,
                 SaveProvider, SaveStyle, SaveParticleStyle, SaveVolume, CinematicActive, ToggleCinematicMode, SaveCinematicEntry,
                 SaveHideLyricsDuringCutscenes, SaveShortcuts, SaveIdleSettings, LogWarning);
         }
@@ -259,7 +265,8 @@ public sealed class ModEntry : Mod
             renderer!.ResetWorldPositions();
         int rows = IdleLyrics.VisibleRows(Game1.game1.localMultiplayerWindow.Height, config.LyricFontSize);
         idleLyrics.Update(music.Timeline, music.Song?.Title ?? "", music.PositionMs, (float)elapsedMs, rows,
-            config.ResolveParticleSeason(Game1.Date.Season), config.AnimateLyrics && idle.PanelOpacity > 0, idle.Leaving);
+            config.ResolveParticleSeason(Game1.Date.Season), config.AnimateLyrics && idle.PanelOpacity > 0, idle.Leaving,
+            music.Lyrics.SungFraction);
     }
 
     private void RestoreIdleHud()

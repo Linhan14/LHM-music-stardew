@@ -24,9 +24,11 @@ internal sealed class LyricTransition
     public Dissolve? CinematicDissolve { get; private set; }
     public IReadOnlyList<Dissolve> Dissolving => dissolving;
     public float Opacity => Ease(timeVisible / AppearMs);
+    public float SungFraction { get; private set; } = 1;
 
-    public void SetLine(LyricCue? cue, bool instant)
+    public void SetLine(LyricCue? cue, bool instant, float sungFraction = 1)
     {
+        SungFraction = sungFraction;
         if (instant)
         {
             if (cue != Active?.Cue)

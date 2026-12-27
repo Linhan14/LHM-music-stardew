@@ -15,7 +15,7 @@ internal sealed class IdleCamera : IDisposable
     private readonly Harmony? harmony;
     private readonly Action<string> warn;
     private RenderTarget2D? panorama;
-    private Game1? lightingOwner;
+    private RenderTarget2D? panoramaLightmap;
     private float progress;
     private bool playerOnRight;
     private bool framed;
@@ -59,11 +59,8 @@ internal sealed class IdleCamera : IDisposable
             active = null;
         panorama?.Dispose();
         panorama = null;
-        if (lightingOwner is { } owner)
-        {
-            lightingOwner = null;
-            owner.useUnscaledLighting = false;
-        }
+        panoramaLightmap?.Dispose();
+        panoramaLightmap = null;
     }
 
     private void Disable(Exception error)
@@ -98,14 +95,53 @@ internal sealed class IdleCamera : IDisposable
         int Blend(int start, float end) => (int)MathF.Round(MathHelper.Lerp(start, end, amount));
     }
 
-    private readonly record struct Frame(MapView View, float Zoom, RenderTarget2D Destination,
-        RenderTarget2D Source, Rectangle Region);
+    private static RenderTarget2D GetTarget(ref RenderTarget2D? target, GraphicsDevice device, int width, int height)
+    {
+        if (target is null || target.IsDisposed || target.GraphicsDevice != device ||
+            target.Width != width || target.Height != height)
+        {
+            target?.Dispose();
+            target = new RenderTarget2D(device, width, height, false, SurfaceFormat.Color,
+                DepthFormat.None, 0, RenderTargetUsage.PreserveContents);
+        }
+        return target;
+    }
 
-    // target_screen is also the target to which the game returns after drawing its light map.
-    // Substituting only the bound device target would lose the panorama at night.
-    private static void BeginWorld(Game1 __instance, ref RenderTarget2D __1, out Frame? __state)
+    private RenderTarget2D? GetPanoramaLightmap(RenderTarget2D buffer, RenderTarget2D? original)
+    {
+        if (!Game1.drawLighting || original is null)
+            return null;
+
+        // Match the game's lightmap scale and one-tile margin, but cover the entire pullback.
+        // The original dimensions also cover the screen-space lights when unscaled lighting is active.
+        int scale = Math.Max(1, Game1.options.lightingQuality / 2);
+        int width = Math.Max(original.Width, (buffer.Width + Game1.tileSize) / scale);
+        int height = Math.Max(original.Height, (buffer.Height + Game1.tileSize) / scale);
+        if (width == original.Width && height == original.Height)
+            return null;
+        return GetTarget(ref panoramaLightmap, buffer.GraphicsDevice, width, height);
+    }
+
+    private readonly record struct Frame(MapView View, float Zoom, RenderTarget2D? Destination,
+        RenderTarget2D Source, Rectangle Region, MapleBackdrop? Backdrop = null, RenderTarget2D? OriginalLightmap = null);
+
+    // Harmony binds __1 to target_screen and ____lightmap to Game1._lightmap.
+    // DrawLighting switches between both targets before DrawLightmapOnScreen composites them.
+    private static void BeginWorld(Game1 __instance, ref RenderTarget2D? __1, ref RenderTarget2D? ____lightmap,
+        out Frame? __state)
     {
         __state = null;
+        // A normal 100% zoom draw can go straight to the back buffer (__1 == null).
+        // Capture only the world, before the game starts its HUD and menu passes.
+        if (!__instance.takingMapScreenshot && Game1.activeClickableMenu is PlayerMenu { LoginBackdrop: { } backdrop })
+        {
+            if (backdrop.Begin(Game1.spriteBatch.GraphicsDevice, __1) is { } scene)
+            {
+                __state = new Frame(Game1.viewport, __instance.zoomModifier, __1, scene, scene.Bounds, backdrop);
+                __1 = scene;
+            }
+            return;
+        }
         if (active is not { } camera || __1 is null || __instance.takingMapScreenshot ||
             Context.ScreenId != 0 || !Context.IsWorldReady || Game1.currentLocation?.Map is not { } map)
             return;
@@ -115,7 +151,7 @@ internal sealed class IdleCamera : IDisposable
             return;
         try
         {
-            // A single reusable target for the whole animation. Stay within a 64 MiB color buffer.
+            // Size both targets once for the full animation. Keep the world color buffer within 64 MiB.
             float expansion = Math.Min(Expansion, MathF.Sqrt(16_777_216f / normal.Width / normal.Height));
             expansion = Math.Min(expansion, 8192f / Math.Max(normal.Width, normal.Height));
             if (expansion <= 1)
@@ -123,13 +159,8 @@ internal sealed class IdleCamera : IDisposable
             int width = (int)MathF.Ceiling(normal.Width * expansion);
             int height = (int)MathF.Ceiling(normal.Height * expansion);
             GraphicsDevice device = __1.GraphicsDevice;
-            if (camera.panorama is not { } buffer || buffer.Width != width || buffer.Height != height ||
-                buffer.IsDisposed || buffer.GraphicsDevice != device)
-            {
-                camera.panorama?.Dispose();
-                camera.panorama = buffer = new RenderTarget2D(device, width, height, false, SurfaceFormat.Color,
-                    DepthFormat.None, 0, RenderTargetUsage.PreserveContents);
-            }
+            RenderTarget2D buffer = GetTarget(ref camera.panorama, device, width, height);
+            RenderTarget2D? lighting = camera.GetPanoramaLightmap(buffer, ____lightmap);
 
             Rectangle bounds = Game1.viewportClampArea == Rectangle.Empty
                 ? new Rectangle(0, 0, map.DisplayWidth, map.DisplayHeight) : Game1.viewportClampArea;
@@ -142,13 +173,11 @@ internal sealed class IdleCamera : IDisposable
                 camera.LyricsOnLeft = Math.Abs(offset) <= 1 ? camera.playerOnRight : offset > 0;
                 camera.framed = true;
             }
-            if (!__instance.useUnscaledLighting)
-            {
-                camera.lightingOwner = __instance;
-                __instance.useUnscaledLighting = true;
-            }
             device.SetRenderTarget(buffer);
-            __state = new Frame(normal, __instance.zoomModifier, __1, buffer, new Rectangle(0, 0, view.Width, view.Height));
+            __state = new Frame(normal, __instance.zoomModifier, __1, buffer, new Rectangle(0, 0, view.Width, view.Height),
+                OriginalLightmap: lighting is null ? null : ____lightmap);
+            if (lighting is not null)
+                ____lightmap = lighting;
             __1 = buffer;
             Game1.viewport = view;
             __instance.zoomModifier *= normal.Width / (float)view.Width;
@@ -160,19 +189,41 @@ internal sealed class IdleCamera : IDisposable
     }
 
     // A finalizer restores the game even if a location or another mod throws during drawing.
-    private static void EndWorld(Game1 __instance, Frame? __state, Exception? __exception)
+    private static void EndWorld(Game1 __instance, ref RenderTarget2D? ____lightmap, Frame? __state, Exception? __exception)
     {
         if (__state is not { } frame)
             return;
-        Game1.viewport = frame.View;
-        __instance.zoomModifier = frame.Zoom;
-        frame.Destination.GraphicsDevice.SetRenderTarget(frame.Destination);
+        if (frame.Backdrop is null)
+        {
+            if (frame.OriginalLightmap is { } original)
+                ____lightmap = original;
+            Game1.viewport = frame.View;
+            __instance.zoomModifier = frame.Zoom;
+        }
+        GraphicsDevice device = frame.Source.GraphicsDevice;
+        Texture2D image = frame.Source;
+        SpriteBatch batch = Game1.spriteBatch;
+        try
+        {
+            if (__exception is null && frame.Backdrop is not null)
+                image = frame.Backdrop.Blur(batch, frame.Source);
+        }
+        finally
+        {
+            device.SetRenderTarget(frame.Destination);
+        }
         if (__exception is not null)
             return;
 
-        SpriteBatch batch = Game1.spriteBatch;
         batch.Begin(SpriteSortMode.Deferred, BlendState.Opaque, SamplerState.LinearClamp);
-        batch.Draw(frame.Source, frame.Destination.Bounds, frame.Region, Color.White);
+        batch.Draw(image, device.Viewport.Bounds, frame.Backdrop is null ? frame.Region : image.Bounds, Color.White);
         batch.End();
+        if (frame.Backdrop is { Sharpness: > 0 } login && image != frame.Source)
+        {
+            // Fade the full-resolution world back in as the woodwork settles.
+            batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp);
+            batch.Draw(frame.Source, device.Viewport.Bounds, Color.White * login.Sharpness);
+            batch.End();
+        }
     }
 }

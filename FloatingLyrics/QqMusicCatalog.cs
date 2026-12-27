@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace FloatingLyrics;
 
-internal sealed class QqMusicCatalog : IMusicCatalog
+internal sealed class QqMusicCatalog : IStreamingMusicCatalog
 {
     private const int PageSize = 100;
     private const int MaxPages = 50;

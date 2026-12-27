@@ -33,9 +33,9 @@ internal sealed record TextMask(int Width, int Height, byte[] Alpha)
 
 internal static class TextRasterizer
 {
-    public static TextMask Render(string source, int maxWidth, int pixelSize)
+    public static TextMask Render(string source, int maxWidth, int pixelSize, bool bold = false)
     {
-        using var layout = new LineLayout(pixelSize);
+        using var layout = new LineLayout(pixelSize, bold ? FontStyle.Bold : FontStyle.Regular);
         string line = Normalize(source);
         return layout.Rasterize(line, SelectFamily(line, JapaneseUi), maxWidth);
     }

@@ -38,8 +38,11 @@ internal sealed partial class PlayerMenu
         dragPosition = null;
         if (page != PlayerPage.Settings)
         {
+            bool fromScan = ShowingScan;
             browsePage = page;
             page = PlayerPage.Settings;
+            if (fromScan)
+                Layout();
             particleFocus = (int)config.ParticleStyle;
             cinematicFocus = CinematicControl.Mode;
             shortcutFocus = Shortcut.Player;
@@ -61,6 +64,8 @@ internal sealed partial class PlayerMenu
         EndParticlePreview();
         scrollGrab = null;
         page = browsePage;
+        if (ShowingScan)
+            Layout();
     }
 
     private void FocusSettingsGroup(SettingsGroup group)
@@ -122,7 +127,8 @@ internal sealed partial class PlayerMenu
     private void PositionSettings()
     {
         int width = settingsView.Width;
-        int styleHeight = SettingsHeaderHeight + 12 + 80 + 12 + (editingColor.HasValue ? 4 : 6) * SettingsRowStep;
+        int styleRows = editingColor.HasValue ? ColorPickerRowCount : StyleRowCount;
+        int styleHeight = SettingsHeaderHeight + 12 + 80 + 12 + styleRows * SettingsRowStep;
         int particleHeight = SettingsHeaderHeight + 12 + ParticleControlsHeight(width) + 12 + 92 + 12;
         const int idleHeight = SettingsHeaderHeight + 210;
         const int cinemaHeight = SettingsHeaderHeight + 168;
@@ -251,6 +257,7 @@ internal sealed partial class PlayerMenu
             SettingsGroup.Style when editingColor.HasValue => colorSliders[colorChannel],
             SettingsGroup.Style => styleFocus switch
             {
+                StyleControl.KeepLevel => keepLevelRow,
                 StyleControl.FontSize => fontSizeRow,
                 StyleControl.OutlineWidth => outlineRow,
                 StyleControl.Glow => glowLabel,
@@ -359,7 +366,7 @@ internal sealed partial class PlayerMenu
         }
         // After a mouse scroll the keyboard focus may be off screen. Reveal it before changing a value.
         if ((key is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Enter or Keys.Tab ||
-             (key == Keys.Space && settingsGroup == SettingsGroup.Idle)) &&
+             (key == Keys.Space && (settingsGroup == SettingsGroup.Idle || IsStyleFocused(StyleControl.KeepLevel)))) &&
             !settingsView.Contains(FocusedSetting().Center))
         {
             FocusSettingsGroup(VisibleSettingsGroup());
@@ -525,8 +532,14 @@ internal sealed partial class PlayerMenu
         var track = new Rectangle(row.Right - 50, row.Center.Y - 13, 50, 26);
         var label = new Rectangle(row.X, row.Y, track.Left - row.Left - 12, row.Height);
         DrawLabel(b, title, label, focused || row.Contains(hover) ? AccentHover : Ink, 0.88f, shrinkToFit: true);
-        FillRounded(b, track, enabled ? Accent : new Color(173, 179, 191), 13);
         var knob = new Rectangle(enabled ? track.Right - 23 : track.X + 3, track.Y + 3, 20, 20);
+        if (gardenMode)
+        {
+            FillRounded(b, track, enabled ? Accent : MutedInk, 4);
+            DrawWoodKey(b, knob, enabled ? KeyFinish.Brass : KeyFinish.Maple, false);
+            return;
+        }
+        FillRounded(b, track, enabled ? Accent : new Color(173, 179, 191), 13);
         FillRounded(b, knob, Surface, 10);
     }
 }

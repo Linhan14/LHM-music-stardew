@@ -119,20 +119,31 @@ internal sealed partial class PlayerMenu
 
     private void DrawSettingChoice(SpriteBatch b, Rectangle button, string label, bool selected, bool focused = false, bool showCheck = false)
     {
-        FillRounded(b, button, focused || selected ? Accent : RowLine, 8);
-        Rectangle interior = button;
-        int inset = focused && !selected ? 2 : 1;
-        interior.Inflate(-inset, -inset);
-        FillRounded(b, interior, selected ? PlayingBackground : button.Contains(hover) ? HoverBackground : Surface, 7);
+        Rectangle interior;
+        Color ink = selected ? AccentHover : Ink;
+        if (gardenMode)
+        {
+            KeyFinish finish = selected ? KeyFinish.Jade : focused ? KeyFinish.Brass : KeyFinish.Maple;
+            interior = DrawWoodKey(b, button, finish, button.Contains(hover));
+            ink = selected ? Cream : Ink;
+        }
+        else
+        {
+            FillRounded(b, button, focused || selected ? Accent : RowLine, 8);
+            interior = button;
+            int inset = focused && !selected ? 2 : 1;
+            interior.Inflate(-inset, -inset);
+            FillRounded(b, interior, selected ? PlayingBackground : button.Contains(hover) ? HoverBackground : Surface, 7);
+        }
         if (showCheck)
         {
             Vector2 check = new(button.Right - 16, button.Center.Y + 2);
-            DrawStroke(b, check + new Vector2(-4, -3), check, AccentHover);
-            DrawStroke(b, check, check + new Vector2(6, -6), AccentHover);
+            DrawStroke(b, check + new Vector2(-4, -3), check, gardenMode ? ink : AccentHover);
+            DrawStroke(b, check, check + new Vector2(6, -6), gardenMode ? ink : AccentHover);
             interior.Width -= 16;
         }
         float scale = Math.Clamp(button.Height / 28f, 0.65f, 0.89f);
-        DrawLabel(b, label, interior, selected ? AccentHover : Ink, scale, centered: true, shrinkToFit: true);
+        DrawLabel(b, label, interior, ink, scale, centered: true, shrinkToFit: true);
     }
 
     private void DrawSettingsSample(SpriteBatch b, Rectangle stage, Season? season)

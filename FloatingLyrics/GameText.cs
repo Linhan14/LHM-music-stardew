@@ -31,12 +31,24 @@ internal sealed class GameText : IDisposable
         }
 
         int sizePx = Math.Clamp((int)MathF.Round(Game1.smallFont.LineSpacing * scale * 0.8f), 11, 28);
+        DrawRasterLabel(batch, source, bounds, color, sizePx, centered, shrinkToFit, false);
+    }
+
+    public void DrawSignLabel(SpriteBatch batch, string label, Rectangle bounds, Color color, int sizePx)
+    {
+        if (bounds.Width > 0 && bounds.Height > 0)
+            DrawRasterLabel(batch, label, bounds, color, sizePx, centered: true, shrinkToFit: true, bold: true);
+    }
+
+    private void DrawRasterLabel(SpriteBatch batch, string source, Rectangle bounds, Color color, int sizePx,
+        bool centered, bool shrinkToFit, bool bold)
+    {
         // Give fallback fonts the same shrink-to-fit behavior as the game's SpriteFont labels.
-        int limit = shrinkToFit ? (int)MathF.Ceiling(bounds.Width * 1.45f) : bounds.Width;
-        var key = new LabelKey(source, limit, sizePx, LocalizedContentManager.CurrentLanguageCode);
+        int limit = bold ? sizePx * 20 : shrinkToFit ? (int)MathF.Ceiling(bounds.Width * 1.45f) : bounds.Width;
+        var key = new LabelKey(source, limit, sizePx, LocalizedContentManager.CurrentLanguageCode, bold);
         if (!rasterized.TryGetValue(key, out Texture2D? labelTexture))
         {
-            TextMask mask = TextRasterizer.Render(source, limit, sizePx);
+            TextMask mask = TextRasterizer.Render(source, limit, sizePx, bold);
             labelTexture = mask.Upload(batch.GraphicsDevice);
             rasterized.Add(key, labelTexture);
         }
@@ -130,5 +142,5 @@ internal sealed class GameText : IDisposable
         return null;
     }
 
-    private readonly record struct LabelKey(string Source, int Width, int PixelSize, LocalizedContentManager.LanguageCode Language);
+    private readonly record struct LabelKey(string Source, int Width, int PixelSize, LocalizedContentManager.LanguageCode Language, bool Bold);
 }

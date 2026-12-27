@@ -12,7 +12,12 @@ internal sealed class NeteaseAccount : IMusicAccount
     private readonly NeteaseWeb web;
     private readonly MusicSessionFile sessionFile;
     private readonly Action<string> warn;
-    private readonly NeteaseBrowserLogin browser;
+    private readonly MusicBrowserLogin browser;
+    private static readonly LoginSite Site = new(new Uri("https://music.163.com/"),
+        host => host == "music.163.com" || host.EndsWith(".music.163.com", StringComparison.Ordinal) ||
+            host is "reg.163.com" or "id.163.com" or "passport.163.com" or "qa-yyy.igame.163.com",
+        cookies => SelectCookie(cookies.Where(cookie => cookie.Name is "MUSIC_U" or "__csrf")
+            .Select(cookie => $"{cookie.Name}={cookie.Value}")));
     private volatile string? cookie;
 
     public NeteaseAccount(NeteaseWeb web, string sessionPath, string loaderDirectory, Action<string> warn)
@@ -20,7 +25,7 @@ internal sealed class NeteaseAccount : IMusicAccount
         this.web = web;
         sessionFile = new MusicSessionFile(sessionPath, "NetEase", warn);
         this.warn = warn;
-        browser = new NeteaseBrowserLogin(loaderDirectory, Path.Combine(Path.GetDirectoryName(sessionPath)!, "WebSignIn"));
+        browser = new MusicBrowserLogin(loaderDirectory, Path.Combine(Path.GetDirectoryName(sessionPath)!, "WebSignIn"), Site);
         if (sessionFile.Read() is { } session)
             cookie = SelectCookie(session.Split(';'));
     }

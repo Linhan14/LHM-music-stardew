@@ -13,12 +13,15 @@ internal sealed class MusicAudioDownload : IDisposable
         PooledConnectionLifetime = TimeSpan.FromMinutes(5)
     }) { Timeout = Timeout.InfiniteTimeSpan };
 
-    public static Uri SecureAddress(string value, MusicProvider provider)
+    public static Uri SecureAddress(string value, MusicProvider provider) =>
+        TrySecureAddress(value, provider) ?? throw new MusicServiceException("online.response");
+
+    internal static Uri? TrySecureAddress(string value, MusicProvider provider)
     {
         if (!Uri.TryCreate(value, UriKind.Absolute, out Uri? address) ||
             address.Scheme is not ("http" or "https") || !address.IsDefaultPort || address.UserInfo.Length > 0 ||
             !IsStreamHost(address.IdnHost, provider))
-            throw new MusicServiceException("online.response");
+            return null;
 
         return address.Scheme == "https" ? address : new UriBuilder(address) { Scheme = "https", Port = -1 }.Uri;
     }
@@ -105,6 +108,7 @@ internal sealed class MusicAudioDownload : IDisposable
     {
         MusicProvider.NetEase => host.EndsWith(".music.126.net", StringComparison.OrdinalIgnoreCase),
         MusicProvider.QqMusic => host.EndsWith(".stream.qqmusic.qq.com", StringComparison.OrdinalIgnoreCase),
+        MusicProvider.KuGouLite => host.EndsWith(".kugou.com", StringComparison.OrdinalIgnoreCase),
         _ => false
     };
 
@@ -128,7 +132,7 @@ internal sealed class MusicAudioDownload : IDisposable
 
 internal sealed class MusicAudioTrack : IDisposable
 {
-    private readonly MemoryStream audio;
+    private readonly Stream audio;
     private readonly StreamMediaFoundationReader reader;
     private readonly VolumeWaveProvider16 volumeProvider;
     private readonly WaveOutEvent output;
@@ -137,7 +141,7 @@ internal sealed class MusicAudioTrack : IDisposable
     private long startPosition;
     private long startDeviceBytes;
 
-    public MusicAudioTrack(MemoryStream audio, Action<string> warn)
+    public MusicAudioTrack(Stream audio, Action<string> warn)
     {
         this.audio = audio;
         this.warn = warn;
@@ -197,7 +201,7 @@ internal sealed class MusicAudioTrack : IDisposable
         }
         catch (Exception error)
         {
-            warn($"Could not stop NetEase audio ({error.GetType().Name}).");
+            warn($"Could not stop music audio ({error.GetType().Name}).");
         }
         if (Completion is { IsCompleted: false } pending)
             _ = CloseWhenStoppedAsync(pending);
@@ -213,7 +217,7 @@ internal sealed class MusicAudioTrack : IDisposable
         }
         catch (TimeoutException)
         {
-            warn("NetEase audio device did not confirm stop.");
+            warn("Music audio device did not confirm stop.");
         }
         Close();
     }
@@ -234,7 +238,7 @@ internal sealed class MusicAudioTrack : IDisposable
         }
         catch (Exception error)
         {
-            warn($"Could not release NetEase audio ({error.GetType().Name}).");
+            warn($"Could not release music audio ({error.GetType().Name}).");
         }
         finally
         {

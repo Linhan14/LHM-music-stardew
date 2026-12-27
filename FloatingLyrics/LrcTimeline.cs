@@ -3,7 +3,8 @@ using System.Text.RegularExpressions;
 
 namespace FloatingLyrics;
 
-internal readonly record struct LyricCue(long StartMs, string Text, bool OnLeft, string? FontFamily = null);
+internal readonly record struct LyricCue(long StartMs, string Text, bool OnLeft, string? FontFamily = null,
+    SpicaMark[]? Marks = null);
 internal readonly record struct LyricLayout(int Width, int FontSize, bool PreferJapanese);
 
 internal sealed class LrcTimeline
@@ -50,13 +51,16 @@ internal sealed class LrcTimeline
 
             Match last = timestamps[^1];
             string lyric = line[(last.Index + last.Length)..].Trim();
+            long? origin = null;
             foreach (Match timestamp in timestamps)
             {
                 long minutes = long.Parse(timestamp.Groups["minutes"].Value, CultureInfo.InvariantCulture);
                 int seconds = int.Parse(timestamp.Groups["seconds"].Value, CultureInfo.InvariantCulture);
                 string fraction = timestamp.Groups["fraction"].Value.PadRight(3, '0');
                 int milliseconds = int.Parse(fraction, CultureInfo.InvariantCulture);
-                parsed.Add(new Line(minutes * 60_000 + seconds * 1_000 + milliseconds, lyric));
+                long start = minutes * 60_000 + seconds * 1_000 + milliseconds;
+                origin ??= start;
+                parsed.Add(new Line(start, lyric, origin.Value));
             }
         }
 
@@ -66,8 +70,12 @@ internal sealed class LrcTimeline
         foreach (var group in parsed.OrderBy(line => line.StartMs).GroupBy(line => line.StartMs))
         {
             Line line = group.Last();
-            cues.Add(new LyricCue(line.StartMs - offset, line.Text, onLeft));
-            if (line.Text.Length > 0)
+            string text = line.Text;
+            SpicaMark[]? marks = null;
+            if (SpicaLyricTiming.HasInlineTiming(text))
+                (text, marks) = SpicaLyricTiming.Decode(text, line.StartMs - line.OriginMs - offset);
+            cues.Add(new LyricCue(line.StartMs - offset, text, onLeft, Marks: marks));
+            if (text.Length > 0)
                 onLeft = !onLeft;
         }
         return new LrcTimeline(cues.ToArray());
@@ -120,6 +128,20 @@ internal sealed class LrcTimeline
 
             var (family, parts) = layout.Split(line.Text, settings.Width, settings.PreferJapanese);
             long end = i + 1 < lines.Length ? lines[i + 1].StartMs : Math.Max(durationMs, line.StartMs + 1);
+            if (line.Marks is { Length: > 0 })
+            {
+                int column = 0;
+                foreach (string part in parts)
+                {
+                    int index = line.Text.IndexOf(part, column, StringComparison.Ordinal);
+                    if (index < 0)
+                        index = column;
+                    result.Add(SpicaLyricTiming.Slice(line, index, part, end, onLeft, family));
+                    column = Math.Min(line.Text.Length, index + part.Length);
+                    onLeft = !onLeft;
+                }
+                continue;
+            }
             long interval = end - line.StartMs;
             long equalTimeBudget = maxTimePerPart * parts.Count;
 
@@ -133,7 +155,7 @@ internal sealed class LrcTimeline
             for (int part = 0; part < parts.Count; part++)
             {
                 long start = line.StartMs + displayTime * precedingWeight / totalWeight;
-                result.Add(new LyricCue(start, parts[part], onLeft, family));
+                result.Add(new LyricCue(start, parts[part], onLeft, family, line.Marks));
                 onLeft = !onLeft;
                 precedingWeight += weights?[part] ?? 1;
             }
@@ -144,5 +166,5 @@ internal sealed class LrcTimeline
         return new LrcTimeline(result.ToArray());
     }
 
-    private readonly record struct Line(long StartMs, string Text);
+    private readonly record struct Line(long StartMs, string Text, long OriginMs);
 }

@@ -20,6 +20,7 @@ internal sealed class IdleLyrics : IDisposable
     private float ageMs;
     private float duration;
     private Season exitSeason;
+    private float sungFraction = 1;
 
     internal int First { get; private set; }
     internal int Focus { get; private set; } = -1;
@@ -29,7 +30,7 @@ internal sealed class IdleLyrics : IDisposable
     private float Progress => duration <= 0 ? 1 : LyricTransition.Ease(ageMs / duration);
 
     public void Update(LrcTimeline source, string song, long positionMs, float elapsedMs, int rows,
-        Season season, bool animate, bool leaving)
+        Season season, bool animate, bool leaving, float currentFraction = 1)
     {
         for (int i = trails.Count - 1; i >= 0; i--)
         {
@@ -44,6 +45,7 @@ internal sealed class IdleLyrics : IDisposable
         if (leaving)
             return;
 
+        sungFraction = currentFraction;
         exitSeason = season;
         ageMs += elapsedMs;
         int index = source.VerseAt(positionMs);
@@ -181,7 +183,8 @@ internal sealed class IdleLyrics : IDisposable
                     age, opacity * alpha * tailFade, style, unit);
             }
             else
-                visual.Draw(batch, center, 0, opacity * alpha * (config.AnimateLyrics ? 1 : fade), style, scale);
+                visual.Draw(batch, center, 0, opacity * alpha * (config.AnimateLyrics ? 1 : fade), style, scale,
+                    index >= 0 && index == Focus ? sungFraction : 1);
         }
     }
 

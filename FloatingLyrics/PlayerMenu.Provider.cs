@@ -6,32 +6,74 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu
 {
-    private readonly MusicService netEase;
-    private readonly MusicService qqMusic;
+    private readonly IReadOnlyDictionary<MusicProvider, MusicService> services;
+    private static readonly MusicProvider[] ProviderOrder = { MusicProvider.NetEase, MusicProvider.QqMusic, MusicProvider.KuGouLite };
     private readonly Action<MusicProvider> saveProvider;
     private bool choosingProvider;
     private MusicProvider providerFocus;
     private bool showProviderFocus;
-    private Rectangle providerBrand;
-    private Rectangle providerTitle;
-    private Rectangle providerHint;
+    private bool ShowingMaple => choosingProvider && page != PlayerPage.Settings;
+    private bool ShowingScan => !choosingProvider && accountOpen && page != PlayerPage.Settings && !SignedIn;
+    private bool ShowingLoginScene => ShowingMaple || ShowingScan;
+    private const float MapleZoom = 1.2f;
+    private const int MapleBaseHeight = 452;
+    private float MapleScale => Math.Max(1f, mapleBounds.Height / (float)MapleBaseHeight);
+    private Rectangle mapleBounds;
+    private MapleBackdrop? backdrop;
+    internal MapleBackdrop? LoginBackdrop
+    {
+        get
+        {
+            if (!ShowingLoginScene && !EnteringGarden)
+                return null;
+            backdrop ??= new MapleBackdrop(warn);
+            backdrop.Sharpness = EnteringGarden ? EntryProgress(1.55f, 2.95f) : 0;
+            return backdrop;
+        }
+    }
+    private bool providerSeen;
+    private bool artUnavailable;
+    private MapleArt? maple;
+    private double providerTime;
+    private float netEaseLift;
+    private float qqLift;
+    private float kuGouLift;
+    private const double TreeSeconds = 2;
+    private const double SignStart = TreeSeconds + .08;
+    private const double SignEnd = SignStart + 1.0;
+    private const int SignLift = 4;
     private Rectangle netEaseChoice;
     private Rectangle qqChoice;
+    private Rectangle kuGouChoice;
 
-    private MusicService ActiveService => config.Provider == MusicProvider.QqMusic ? qqMusic : netEase;
+    private MusicService ActiveService => services[config.Provider];
     private IMusicAccount account => ActiveService.Account;
     private IMusicCatalog catalog => ActiveService.Catalog;
+    private bool CanStream => config.Provider != MusicProvider.None && catalog is IPlayableMusicCatalog;
     private bool SignedIn => config.Provider != MusicProvider.None && account.Profile is not null;
 
     private void OpenProviderPicker()
     {
+        // Reverse from the visible frame, even if the player backed out mid-flight.
+        // Detach the login immediately so no late result can interrupt the return.
+        bool fromScan = ShowingScan && !artUnavailable;
+        scanTime = fromScan ? Math.Min(scanTime, ScanSeconds) : 0;
         CloseAccountPanel();
         ReleaseSearchFocus();
         dragPosition = null;
         queueOpen = false;
         CloseSettings();
         choosingProvider = true;
-        providerFocus = config.Provider == MusicProvider.QqMusic ? MusicProvider.QqMusic : MusicProvider.NetEase;
+        if (fromScan)
+            providerTime = Math.Max(providerTime, SignEnd);
+        else
+        {
+            providerTime = providerSeen || artUnavailable ? SignEnd : 0;
+            mapleTurn = mapleVelocity = 0;
+            netEaseLift = qqLift = kuGouLift = 0;
+        }
+        providerSeen = true;
+        providerFocus = config.Provider == MusicProvider.None ? ProviderOrder[0] : config.Provider;
         showProviderFocus = false;
         Layout();
     }
@@ -39,6 +81,7 @@ internal sealed partial class PlayerMenu
     private void CloseProviderPicker()
     {
         choosingProvider = false;
+        ReleaseProviderScene();
         if (SignedIn)
             Layout();
         else
@@ -56,27 +99,71 @@ internal sealed partial class PlayerMenu
 
         SelectPage(PlayerPage.Home);
         if (!SignedIn)
-            OpenAccountPanel();
+            OpenAccountPanel(fromMaple: true);
         else
+        {
+            ReleaseProviderScene();
             Layout();
+        }
     }
 
     private void ClickProvider(int x, int y)
     {
-        if (netEaseChoice.Contains(x, y))
-            ChooseProvider(MusicProvider.NetEase);
-        else if (qqChoice.Contains(x, y))
-            ChooseProvider(MusicProvider.QqMusic);
+        if (ReturningToMaple)
+        {
+            scanTime = 0;
+            return;
+        }
+        if (providerTime < SignEnd)
+        {
+            providerTime = SignEnd;
+            return;
+        }
+        MusicProvider choice = ProviderAt(new Point(x, y));
+        if (choice != MusicProvider.None)
+            ChooseProvider(choice);
+    }
+
+    private MusicProvider ProviderAt(Point p)
+    {
+        // Undo the displayed tilt for both hover and clicks, including mid-turn.
+        Vector2 local = Vector2.Transform(new Vector2(p.X, p.Y), MapleRotation(-mapleTurn));
+        var point = new Point((int)MathF.Round(local.X), (int)MathF.Round(local.Y));
+        return SignHit(netEaseChoice, point) ? MusicProvider.NetEase :
+            SignHit(qqChoice, point) ? MusicProvider.QqMusic :
+            SignHit(kuGouChoice, point) ? MusicProvider.KuGouLite : MusicProvider.None;
+    }
+
+    private bool SignHit(Rectangle board, Point p)
+    {
+        // The stationary hit area covers both the idle motion and the lifted pose.
+        board.Inflate((int)MathF.Round(5 * MapleScale),
+            Math.Max((int)MathF.Ceiling(SignLift * MapleScale), (44 - board.Height + 1) / 2));
+        return board.Contains(p);
     }
 
     private void HandleProviderKey(Keys key)
     {
+        if (ReturningToMaple)
+        {
+            if (key is Keys.Enter or Keys.Space or Keys.Escape or Keys.Tab or Keys.L)
+                scanTime = 0;
+            return;
+        }
+        if (key is Keys.Up or Keys.Down or Keys.Left or Keys.Right or Keys.Tab)
+            providerTime = Math.Max(providerTime, SignEnd);
+        if (providerTime < SignEnd && key is Keys.Enter or Keys.Space)
+        {
+            providerTime = SignEnd;
+            showProviderFocus = true;
+            return;
+        }
         switch (key)
         {
-            case Keys.Up or Keys.Left: providerFocus = MusicProvider.NetEase; showProviderFocus = true; break;
-            case Keys.Down or Keys.Right: providerFocus = MusicProvider.QqMusic; showProviderFocus = true; break;
-            case Keys.Tab:
-                providerFocus = providerFocus == MusicProvider.NetEase ? MusicProvider.QqMusic : MusicProvider.NetEase;
+            case Keys.Up or Keys.Left or Keys.Down or Keys.Right or Keys.Tab:
+                int step = key is Keys.Left or Keys.Up ? -1 : 1;
+                int index = Array.IndexOf(ProviderOrder, providerFocus);
+                providerFocus = ProviderOrder[(index + step + ProviderOrder.Length) % ProviderOrder.Length];
                 showProviderFocus = true;
                 break;
             case Keys.Enter: ChooseProvider(providerFocus); break;
@@ -84,51 +171,98 @@ internal sealed partial class PlayerMenu
         }
     }
 
+    private void AdvanceProviderScene(GameTime time)
+    {
+        double dt = time.ElapsedGameTime.TotalSeconds;
+        if (ReturningToMaple)
+            scanTime = Math.Max(0, scanTime - dt);
+        providerTime += dt;
+        AdvanceMapleTurn((float)dt);
+        float blend = 1f - MathF.Exp(-18 * (float)dt);
+        MusicProvider focus = providerTime < SignEnd ? MusicProvider.None :
+            showProviderFocus ? providerFocus : ProviderAt(hover);
+        netEaseLift += ((focus == MusicProvider.NetEase ? 1f : 0f) - netEaseLift) * blend;
+        qqLift += ((focus == MusicProvider.QqMusic ? 1f : 0f) - qqLift) * blend;
+        kuGouLift += ((focus == MusicProvider.KuGouLite ? 1f : 0f) - kuGouLift) * blend;
+    }
+
+    private void ReleaseProviderScene()
+    {
+        gardenEntryTime = -1;
+        backdrop?.Dispose();
+        backdrop = null;
+        maple?.Dispose();
+        maple = null;
+    }
+
     private void LayoutProviders()
     {
-        providerBrand = new Rectangle(panel.X + 16, panel.Y + 10, Math.Min(220, settingsButton.X - panel.X - 20), 40);
-        bool sideBySide = panel.Width >= 565;
-        const int gap = 12;
-        int cardWidth = Math.Min(280, (panel.Width - 36 - (sideBySide ? gap : 0)) / (sideBySide ? 2 : 1));
-        int cardHeight = panel.Height >= 380 ? 80 : 64;
-        int groupHeight = 92 + (sideBySide ? cardHeight : cardHeight * 2 + gap);
-        int top = panel.Y + Math.Max(58, (panel.Height - groupHeight) / 2 + 10);
-        providerTitle = new Rectangle(panel.X + 14, top, panel.Width - 28, 44);
-        providerHint = new Rectangle(providerTitle.X, providerTitle.Bottom + 2, providerTitle.Width, 27);
-        int left = panel.Center.X - (sideBySide ? cardWidth * 2 + gap : cardWidth) / 2;
-        netEaseChoice = new Rectangle(left, providerHint.Bottom + 16, cardWidth, cardHeight);
-        qqChoice = sideBySide ? new Rectangle(netEaseChoice.Right + gap, netEaseChoice.Y, cardWidth, cardHeight) :
-            new Rectangle(left, netEaseChoice.Bottom + gap, cardWidth, cardHeight);
+        // The transparent animation includes space on each side for flying pieces.
+        // Keep the picture proportional and size the planks for the visible part of the crown.
+        const int rowGap = 54;
+        int treeHeight = Math.Max(1, Math.Min(panel.Width * 66 / 100, panel.Height));
+        int treeWidth = (int)Math.Round(treeHeight * (1000d / 450));
+        int boardWidth = Math.Max(104, (int)Math.Round(treeWidth * .136));
+        int boardHeight = (int)Math.Round(boardWidth * .28);
+
+        // Nest the upper sign between the lower two. In tight windows the lower
+        // row can sit below the roots instead of obscuring the base of the tree.
+        bool narrow = panel.Width < 440 || panel.Height < 316;
+        if (narrow)
+        {
+            treeHeight = Math.Min(treeHeight, Math.Max(1, panel.Height - boardHeight - 6));
+            treeWidth = (int)Math.Round(treeHeight * (1000d / 450));
+        }
+        int upper = (int)Math.Round(treeHeight * (boardWidth > treeWidth * .15 ? .735 : .714));
+        int lowerLeft = Math.Max(upper + rowGap, (int)(treeHeight * (narrow ? .99 : .85)));
+        int lowerRight = Math.Max(upper + rowGap, (int)(treeHeight * (narrow ? .99 : .844)));
+        int y = panel.Center.Y - Math.Max(treeHeight, lowerLeft + boardHeight) / 2;
+        int spread = Math.Max((int)Math.Round(treeWidth * .098), boardWidth / 2 + 9);
+        int offset = (int)Math.Round(treeWidth * .176);
+        int middle = Math.Min(panel.Center.X + treeWidth * 15 / 100, panel.Right - 6 - boardWidth / 2 - spread);
+        mapleBounds = new Rectangle(middle - offset - treeWidth / 2, y, treeWidth, treeHeight);
+        Rectangle Place(int x, int top) => new(x - boardWidth / 2, y + top, boardWidth, boardHeight);
+        netEaseChoice = Place(middle - spread, lowerLeft);
+        qqChoice = Place(middle, upper);
+        kuGouChoice = Place(middle + spread, lowerRight);
     }
 
-    private void DrawProviders(SpriteBatch b)
+    private void DrawProviderContent(SpriteBatch b)
     {
-        DrawBrand(b, providerBrand, T("menu.title"), MenuIcon.Music);
-        DrawLabel(b, T("provider.title"), providerTitle, Ink, 1.38f, centered: true);
-        DrawLabel(b, T("provider.hint"), providerHint, MutedInk, 0.93f, centered: true);
-        DrawProviderCard(b, netEaseChoice, MusicProvider.NetEase);
-        DrawProviderCard(b, qqChoice, MusicProvider.QqMusic);
+        if (!artUnavailable)
+        {
+            try
+            {
+                maple ??= new MapleArt();
+                if (ShowingScanFrames)
+                    DrawScanAssembly(b, maple);
+                else
+                    DrawMapleScene(b, maple);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException)
+            {
+                artUnavailable = true;
+                providerTime = SignEnd;
+                warn($"Maple animation unavailable: {ex.Message}");
+            }
+        }
+        if (artUnavailable)
+        {
+            if (ShowingScan)
+            {
+                Fill(b, ScanRect(348, 14, 304, 406), new Color(243, 194, 133));
+                return;
+            }
+            DrawButton(b, netEaseChoice, T("provider.netease-login"), true, providerFocus == MusicProvider.NetEase);
+            DrawButton(b, qqChoice, T("provider.qq-login"), true, providerFocus == MusicProvider.QqMusic);
+            DrawButton(b, kuGouChoice, T("provider.kugou-login"), true, providerFocus == MusicProvider.KuGouLite);
+        }
     }
 
-    private void DrawProviderCard(SpriteBatch b, Rectangle card, MusicProvider provider)
+    private static string ProviderLabel(MusicProvider provider) => provider switch
     {
-        bool hovered = card.Contains(hover);
-        bool focused = showProviderFocus && provider == providerFocus;
-        FillRounded(b, card, hovered || focused ? Accent : Line, 12);
-        Rectangle inside = card;
-        int border = focused ? 2 : 1;
-        inside.Inflate(-border, -border);
-        FillRounded(b, inside, hovered ? HoverBackground : Surface, 11);
-        var mark = new Rectangle(card.X + 14, card.Center.Y - 19, 38, 38);
-        FillRounded(b, mark, PlayingBackground, 10);
-        DrawMenuIcon(b, ProviderIcon(provider), mark.Center, AccentHover);
-        var name = new Rectangle(mark.Right + 12, card.Center.Y - 22, card.Right - mark.Right - 42, 25);
-        DrawLabel(b, T(ProviderLabel(provider)), name, Ink, 1.07f);
-        var hint = new Rectangle(name.X, name.Bottom, name.Width, 19);
-        DrawLabel(b, T(provider == MusicProvider.QqMusic ? "provider.qq-scan" : "provider.netease-scan"), hint, MutedInk, 0.78f);
-        DrawMenuIcon(b, MenuIcon.Chevron, new Point(card.Right - 18, card.Center.Y), AccentHover);
-    }
-
-    private static string ProviderLabel(MusicProvider provider) =>
-        provider == MusicProvider.QqMusic ? "provider.qq" : "provider.netease";
+        MusicProvider.QqMusic => "provider.qq",
+        MusicProvider.KuGouLite => "provider.kugou",
+        _ => "provider.netease"
+    };
 }

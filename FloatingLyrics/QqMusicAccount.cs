@@ -1,7 +1,7 @@
-using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
 using MQTTnet;
+using MQTTnet.Adapter;
 using MQTTnet.Client;
 using MQTTnet.Formatter;
 
@@ -41,7 +41,8 @@ internal sealed class QqMusicAccount : IMusicAccount
             string id = MusicJson.Text(data, "qrcodeID");
             if (id.Length is < 1 or > 256 || id.Any(character => !IsIdCharacter(character)))
                 throw new MusicServiceException(stage);
-            byte[] png = ReadQrImage(MusicJson.Text(data, "qrcode"));
+            byte[] png = LoginPrompt.DecodeQrPng(MusicJson.Text(data, "qrcode"))
+                ?? throw new MusicServiceException(stage);
             long expires = MusicJson.Number(data, "expiresIn");
 
             stage = "qq.connection-error";
@@ -75,7 +76,40 @@ internal sealed class QqMusicAccount : IMusicAccount
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(expires > 0 ? Math.Min(expires, 900) : 180));
+        const int maxAttempts = 5;
         var factory = new MqttFactory();
+        try
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                try
+                {
+                    return await ListenForScanAsync(factory, id, png, report, deadline.Token).ConfigureAwait(false);
+                }
+                catch (MusicServiceException error) when (attempt < maxAttempts && CanReconnect(error))
+                {
+                    // A different broker can accept the same QR. Keep its original expiry across attempts.
+                    report(new LoginPrompt("qq.reconnecting"));
+                    await Task.Delay(250 * attempt, deadline.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new MusicServiceException("account.expired");
+        }
+    }
+
+    private static bool CanReconnect(MusicServiceException error) =>
+        error.MessageKey == "qq.connection-error" && error.Code is
+            (int)MqttClientConnectResultCode.ServerMoved or (int)MqttClientConnectResultCode.UseAnotherServer or
+            (int)MqttClientConnectResultCode.ServerBusy or (int)MqttClientConnectResultCode.ServerUnavailable;
+
+    private static async Task<byte[]> ListenForScanAsync(MqttFactory factory, string id, byte[] png,
+        Action<LoginPrompt> report, CancellationToken token)
+    {
+        // A failed connection also raises DisconnectedAsync. Each attempt needs its own completion.
         using IMqttClient client = factory.CreateMqttClient();
         var completion = new TaskCompletionSource<ScanResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         client.DisconnectedAsync += _ =>
@@ -125,7 +159,7 @@ internal sealed class QqMusicAccount : IMusicAccount
             .Build();
         try
         {
-            MqttClientConnectResult connected = await client.ConnectAsync(options, deadline.Token).ConfigureAwait(false);
+            MqttClientConnectResult connected = await client.ConnectAsync(options, token).ConfigureAwait(false);
             if (connected.ResultCode != MqttClientConnectResultCode.Success)
                 throw new MusicServiceException("qq.connection-error", (int)connected.ResultCode);
             MqttClientSubscribeOptions subscribe = factory.CreateSubscribeOptionsBuilder()
@@ -133,18 +167,18 @@ internal sealed class QqMusicAccount : IMusicAccount
                 .WithUserProperty("authorization", "tmelogin")
                 .WithUserProperty("pubsub", "unicast")
                 .Build();
-            MqttClientSubscribeResult subscribed = await client.SubscribeAsync(subscribe, deadline.Token).ConfigureAwait(false);
+            MqttClientSubscribeResult subscribed = await client.SubscribeAsync(subscribe, token).ConfigureAwait(false);
             if (subscribed.Items.Count != 1 || (int)subscribed.Items.First().ResultCode >= 0x80)
                 throw new MusicServiceException("qq.connection-error");
 
             // The QR can be scanned only after the broker acknowledges this subscription.
             report(new LoginPrompt("account.waiting", QrImage: png));
-            ScanResult result = await completion.Task.WaitAsync(deadline.Token).ConfigureAwait(false);
+            ScanResult result = await completion.Task.WaitAsync(token).ConfigureAwait(false);
             return result.Payload ?? throw new MusicServiceException(result.MessageKey);
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        catch (MqttConnectingFailedException error)
         {
-            throw new MusicServiceException("account.expired");
+            throw new MusicServiceException("qq.connection-error", (int)error.ResultCode);
         }
         catch (Exception error) when (error is not (OperationCanceledException or MusicServiceException))
         {
@@ -227,20 +261,6 @@ internal sealed class QqMusicAccount : IMusicAccount
             return parsed?.IsValid() == true ? parsed : null;
         }
         catch (JsonException) { return null; }
-    }
-
-    private static byte[] ReadQrImage(string raw)
-    {
-        int delimiter = raw.IndexOf(',');
-        string encoded = delimiter >= 0 ? raw[(delimiter + 1)..] : raw;
-        if (encoded.Length is < 32 or > 88_000)
-            throw new MusicServiceException("qq.qr-error");
-        byte[] image = Convert.FromBase64String(encoded);
-        if (image.Length < 24 || !image.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ||
-            BinaryPrimitives.ReadUInt32BigEndian(image.AsSpan(16, 4)) is 0 or > 512 ||
-            BinaryPrimitives.ReadUInt32BigEndian(image.AsSpan(20, 4)) is 0 or > 512)
-            throw new MusicServiceException("qq.qr-error");
-        return image;
     }
 
     private static string CookieValue(JsonElement cookies, string name) =>

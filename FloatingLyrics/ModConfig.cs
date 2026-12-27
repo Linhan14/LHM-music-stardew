@@ -14,7 +14,7 @@ internal readonly record struct IdleSettings(bool Enabled, int DelaySeconds, boo
 }
 
 internal readonly record struct LyricStyle(int FontSize, Color TextColor, int Glow, Color GlowColor,
-    int OutlineWidth, Color OutlineColor)
+    int OutlineWidth, Color OutlineColor, bool KeepFloatingLyricsLevel = false)
 {
     public const int MinFontSize = 14;
     public const int MaxFontSize = 42;
@@ -78,12 +78,19 @@ internal sealed class ModConfig
     public string MusicPlatform
     {
         get => Provider == MusicProvider.None ? string.Empty : Provider.ToString();
-        set => Provider = Enum.TryParse(value, true, out MusicProvider provider) && Enum.IsDefined(provider)
+        set => Provider = string.Equals(value, "KuGou", StringComparison.OrdinalIgnoreCase) ? MusicProvider.KuGouLite :
+            Enum.TryParse(value, true, out MusicProvider provider) && Enum.IsDefined(provider)
             ? provider
             : MusicProvider.None;
     }
 
     internal LyricStyle Style { get; set; } = LyricStyle.Default;
+
+    public bool KeepFloatingLyricsLevel
+    {
+        get => Style.KeepFloatingLyricsLevel;
+        set => Style = Style with { KeepFloatingLyricsLevel = value };
+    }
 
     public int LyricFontSize
     {

@@ -2,7 +2,7 @@
   "Name": "LHM Music",
   "Author": "LHM",
   "Version": "%ProjectVersion%",
-  "Description": "Play NetEase Music or QQ Music with floating lyrics, cinematic subtitles and a panoramic idle view with scrolling lyrics.",
+  "Description": "Stream music from NetEase Music, QQ Music or KuGou Lite with synchronized floating, cinematic and idle lyrics.",
   "UniqueID": "LHM.FloatingLyrics",
   "EntryDll": "FloatingLyrics.dll",
   "MinimumApiVersion": "4.0.0",

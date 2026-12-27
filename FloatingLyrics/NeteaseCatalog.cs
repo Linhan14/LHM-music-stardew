@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace FloatingLyrics;
 
-internal sealed class NeteaseCatalog : IMusicCatalog
+internal sealed class NeteaseCatalog : IStreamingMusicCatalog
 {
     private const int PageSize = 100;
     private readonly NeteaseWeb web;

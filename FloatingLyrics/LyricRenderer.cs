@@ -61,7 +61,7 @@ internal sealed class LyricRenderer : IDisposable
             if (captions.TryGetValue(tail.Appearance, out Caption? caption) && ReferenceEquals(caption.Location, location))
             {
                 visuals[tail.Appearance].DrawDissolve(this, batch, caption.Motion.Position - viewportOrigin,
-                    caption.Motion.Rotation, caption.Scale, caption.Motion.OnLeft ? -21 : 21,
+                    caption.Motion.GetRotation(style.KeepFloatingLyricsLevel), caption.Scale, caption.Motion.OnLeft ? -21 : 21,
                     tail.ParticleSeason, tail.AgeMs, tail.Opacity * opacity, style, 1);
             }
         }
@@ -83,7 +83,9 @@ internal sealed class LyricRenderer : IDisposable
             captions.Add(appearance, active);
         }
         if (ReferenceEquals(active.Location, location))
-            visuals[appearance].Draw(batch, active.Motion.Position - viewportOrigin, active.Motion.Rotation, transition.Opacity * opacity, style, active.Scale);
+            visuals[appearance].Draw(batch, active.Motion.Position - viewportOrigin,
+                active.Motion.GetRotation(style.KeepFloatingLyricsLevel), transition.Opacity * opacity,
+                style, active.Scale, transition.SungFraction);
     }
 
     public void DrawCinematic(SpriteBatch batch, LyricTransition transition, LyricStyle style, int screenHeight, float entryProgress)
@@ -123,7 +125,7 @@ internal sealed class LyricRenderer : IDisposable
         else if (transition.Active is { } appearance && transition.Opacity > 0)
         {
             LyricVisual visual = GetVisual(batch.GraphicsDevice, appearance, style);
-            visual.Draw(batch, center, 0, transition.Opacity, style, FitCinematicText(visual));
+            visual.Draw(batch, center, 0, transition.Opacity, style, FitCinematicText(visual), transition.SungFraction);
         }
 
         void DrawCinematicDissolve(LyricTransition.Dissolve tail, bool drawText)
@@ -377,8 +379,8 @@ internal sealed class LyricRenderer : IDisposable
             ink = LyricInk.Create(device, mask, outlineWidth);
         }
 
-        public void Draw(SpriteBatch batch, Vector2 position, float angle, float opacity, LyricStyle style, float scale) =>
-            ink.Draw(batch, position, angle, opacity, style, scale);
+        public void Draw(SpriteBatch batch, Vector2 position, float angle, float opacity, LyricStyle style, float scale,
+            float sungFraction = 1) => ink.Draw(batch, position, angle, opacity, style, scale, sungFraction);
 
         public void DrawDissolve(LyricRenderer renderer, SpriteBatch batch, Vector2 position, float angle, float scale,
             float outward, Season season, float ageMs, float opacity, LyricStyle style, float effectScale, bool drawText = true)
@@ -409,7 +411,6 @@ internal sealed class LyricRenderer : IDisposable
         private float ageMs;
 
         public Vector2 Position { get; private set; }
-        public float Rotation { get; private set; }
         public bool OnLeft => initialRotation < 0;
 
         public CaptionMotion(Vector2 position, Vector2 farmer, float rotation)
@@ -418,8 +419,11 @@ internal sealed class LyricRenderer : IDisposable
             initialRotation = rotation;
             lastFarmerX = farmer.X;
             Position = position;
-            Rotation = rotation;
         }
+
+        // Keep the placement and outward particle direction independent of the displayed tilt.
+        public float GetRotation(bool keepLevel) =>
+            keepLevel ? 0 : initialRotation * (1 - LyricTransition.Ease(ageMs / LevelingMs));
 
         public void Advance(Vector2 farmer, float elapsedMs)
         {
@@ -435,9 +439,7 @@ internal sealed class LyricRenderer : IDisposable
 
             ageMs += elapsedMs;
             float rise = ageMs * (RisePixelsPerSecond / 1_000f);
-            float leveling = LyricTransition.Ease(ageMs / LevelingMs);
             Position = farmer + offset - new Vector2(horizontalLag, rise);
-            Rotation = initialRotation * (1 - leveling);
         }
     }
 }
@@ -482,7 +484,8 @@ internal sealed class LyricInk : IDisposable
         }
     }
 
-    public void Draw(SpriteBatch batch, Vector2 position, float rotation, float opacity, LyricStyle style, float scale = 1)
+    public void Draw(SpriteBatch batch, Vector2 position, float rotation, float opacity, LyricStyle style, float scale = 1,
+        float sungFraction = 1)
     {
         if (opacity <= 0.01f)
             return;
@@ -505,7 +508,17 @@ internal sealed class LyricInk : IDisposable
         }
         if (outline is not null && !originalShadow)
             DrawLayer(batch, outline, position, rotation, scale, style.OutlineColor * opacity);
-        DrawLayer(batch, fill, position, rotation, scale, style.TextColor * opacity);
+        if (sungFraction >= 1)
+            DrawLayer(batch, fill, position, rotation, scale, style.TextColor * opacity);
+        else
+        {
+            // Keep the same baseline, colour and rotation on either side of the moving cursor.
+            int split = TextMask.Padding + (int)MathF.Round((fill.Width - 2 * TextMask.Padding) * Math.Max(0, sungFraction));
+            batch.Draw(fill, position, new Rectangle(0, 0, split, fill.Height), style.TextColor * opacity,
+                rotation, Origin, scale, SpriteEffects.None, 0);
+            batch.Draw(fill, position, new Rectangle(split, 0, fill.Width - split, fill.Height), style.TextColor * (opacity * .56f),
+                rotation, Origin - new Vector2(split, 0), scale, SpriteEffects.None, 0);
+        }
     }
 
     private void DrawLayer(SpriteBatch batch, Texture2D texture, Vector2 position, float rotation, float scale, Color color) =>

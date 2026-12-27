@@ -1,22 +1,40 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
 
 namespace FloatingLyrics;
 
-internal enum MusicProvider { None, NetEase, QqMusic }
+internal enum MusicProvider { None, NetEase, QqMusic, KuGouLite }
 
-internal sealed record MusicSong(long Id, string Title, string Artist, bool CanPlay, string Mid = "", string MediaMid = "", long DurationMs = 0)
+internal sealed record MusicSong(long Id, string Title, string Artist, bool CanPlay, string Mid = "", string MediaMid = "",
+    long DurationMs = 0, long AlbumId = 0)
 {
     public string Label => Artist.Length == 0 ? Title : $"{Title} - {Artist}";
 }
 
-internal sealed record MusicPlaylist(long Id, string Name, int TrackCount, int DirectoryId = 0);
+internal sealed record MusicPlaylist(long Id, string Name, int TrackCount, int DirectoryId = 0, string? CollectionId = null);
 internal sealed record MusicProfile(string Id, string Nickname);
 internal sealed record MusicLogin(MusicProfile Profile, string Session);
 
 internal sealed record LoginPrompt(string MessageKey, string? QrAddress = null, byte[]? QrImage = null)
 {
     public bool HasQr => QrAddress is not null || QrImage is not null;
+
+    public static byte[]? DecodeQrPng(string raw)
+    {
+        int delimiter = raw.IndexOf(',');
+        string encoded = delimiter >= 0 ? raw[(delimiter + 1)..] : raw;
+        if (encoded.Length is < 32 or > 88_000)
+            return null;
+        byte[] image;
+        try { image = Convert.FromBase64String(encoded); }
+        catch (FormatException) { return null; }
+        if (image.Length < 24 || !image.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ||
+            BinaryPrimitives.ReadUInt32BigEndian(image.AsSpan(16, 4)) is 0 or > 512 ||
+            BinaryPrimitives.ReadUInt32BigEndian(image.AsSpan(20, 4)) is 0 or > 512)
+            return null;
+        return image;
+    }
 }
 
 internal interface IMusicAccount
@@ -37,8 +55,23 @@ internal interface IMusicCatalog
     Task<MusicSong[]> SearchAsync(string query, CancellationToken token);
     Task<MusicPlaylist[]> GetAccountPlaylistsAsync(CancellationToken token);
     Task<MusicSong[]> GetPlaylistSongsAsync(MusicPlaylist playlist, CancellationToken token);
+}
+
+internal interface IPlayableMusicCatalog : IMusicCatalog
+{
     Task<LrcTimeline> GetLyricsAsync(MusicSong song, CancellationToken token);
+    Task<Stream> OpenAudioAsync(MusicSong song, MusicAudioDownload download, CancellationToken token);
+}
+
+internal interface IStreamingMusicCatalog : IPlayableMusicCatalog
+{
     Task<Uri> GetStreamAddressAsync(MusicSong song, CancellationToken token);
+
+    async Task<Stream> IPlayableMusicCatalog.OpenAudioAsync(MusicSong song, MusicAudioDownload download, CancellationToken token)
+    {
+        Uri address = await GetStreamAddressAsync(song, token).ConfigureAwait(false);
+        return await download.DownloadAsync(address, Provider, token).ConfigureAwait(false);
+    }
 }
 
 internal sealed record MusicService(IMusicAccount Account, IMusicCatalog Catalog);

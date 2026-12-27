@@ -7,11 +7,11 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu
 {
-    private static readonly Color Ink = new(37, 39, 51);
-    private static readonly Color MutedInk = new(92, 98, 114);
-    private static readonly Color Surface = Color.White;
-    private static readonly Color TrackBackground = new(246, 247, 249);
-    private static readonly Color RowLine = new(232, 233, 238);
+    private Color Ink => gardenMode ? new(79, 39, 19) : new(37, 39, 51);
+    private Color MutedInk => gardenMode ? new(112, 67, 34) : new(92, 98, 114);
+    private Color Surface => gardenMode ? new(255, 238, 192) : Color.White;
+    private Color TrackBackground => gardenMode ? new(255, 222, 156) : new(246, 247, 249);
+    private Color RowLine => gardenMode ? new(213, 161, 95) : new(232, 233, 238);
     private static readonly Color ErrorInk = new(160, 39, 63);
     private static readonly Palette SignInTheme = new(new(53, 98, 160), new(39, 77, 133), new(234, 242, 253), new(246, 249, 254), new(220, 232, 250));
     private static readonly Palette NetEaseTheme = new(new(175, 57, 85), new(143, 38, 64), new(251, 232, 236), new(255, 246, 247), new(241, 220, 226));
@@ -36,7 +36,13 @@ internal sealed partial class PlayerMenu
     private bool stackedNavigation;
 
     private bool ShowSidebar => !choosingProvider && SignedIn;
-    private Palette Theme => choosingProvider ? SignInTheme : config.Provider == MusicProvider.QqMusic ? QqTheme : NetEaseTheme;
+    private Palette Theme => gardenMode ? GardenTheme : choosingProvider ? SignInTheme
+        : config.Provider switch
+        {
+            MusicProvider.QqMusic => QqTheme,
+            MusicProvider.KuGouLite => SignInTheme,
+            _ => NetEaseTheme
+        };
     private Color Accent => Theme.Accent;
     private Color AccentHover => Theme.Strong;
     private Color PlayingBackground => Theme.Tint;
@@ -47,16 +53,55 @@ internal sealed partial class PlayerMenu
     {
         int viewWidth = Game1.uiViewport.Width;
         int viewHeight = Game1.uiViewport.Height;
-        width = Math.Clamp(viewWidth - 24, 1, 992);
-        height = Math.Clamp(viewHeight - 24, 1, choosingProvider ? 452 : 552);
+        gardenMode = ShowSidebar && CanStream && !gardenUnavailable && viewWidth >= 600 && viewHeight >= 340;
+        if (EnteringGarden)
+        {
+            if (gardenMode)
+                scanScene = ScanBounds();
+            else
+                ReleaseProviderScene();
+        }
+        if (gardenMode)
+        {
+            // Leave space for foliage beyond the board, including the trailing stems.
+            float scale = Math.Min(1f, Math.Min(viewWidth / 1192f, viewHeight / 704f));
+            width = (int)MathF.Round(GardenArt.Width * scale);
+            height = (int)MathF.Round(GardenArt.Height * scale);
+        }
+        else
+        {
+            width = Math.Clamp(viewWidth - 24, 1, ShowingLoginScene ? (int)(992 * MapleZoom) : 992);
+            height = Math.Clamp(viewHeight - 24, 1, ShowingLoginScene ? (int)(MapleBaseHeight * MapleZoom) : 552);
+        }
         xPositionOnScreen = (viewWidth - width) / 2;
         yPositionOnScreen = (viewHeight - height) / 2;
         panel = new Rectangle(xPositionOnScreen, yPositionOnScreen, width, height);
         close = new Rectangle(panel.Right - 48, panel.Y + 8, 40, 40);
         int buttonWidth = Math.Min(108, panel.Width / 4);
         settingsButton = new Rectangle(close.X - buttonWidth - 4, close.Y, buttonWidth, close.Height);
+        if (ShowingLoginScene)
+        {
+            LayoutProviders();
+            if (ShowingScanFrames)
+                LayoutScan();
+            return;
+        }
 
-        int footerHeight = width >= 600 ? 90 : 108;
+        Rectangle footer = gardenMode ? LayoutGarden() : LayoutStandard();
+        LayoutLibrary();
+        LayoutSettings();
+        if (CanStream)
+            LayoutPlayback(footer);
+        LayoutAccount();
+        dragPosition = null;
+        Scroll(0);
+        KeepSelectionVisible();
+        ScrollQueue(0);
+    }
+
+    private Rectangle LayoutStandard()
+    {
+        int footerHeight = CanStream ? (width >= 600 ? 90 : 108) : 0;
         var footer = new Rectangle(panel.X + 1, panel.Bottom - footerHeight - 1, panel.Width - 2, footerHeight);
         stackedNavigation = width < 540 && height >= 430;
         LayoutSidebar(footer.Y);
@@ -70,15 +115,7 @@ internal sealed partial class PlayerMenu
         int bodyY = pageTitle.Bottom + (main.Height < 255 ? 5 : 10);
         pageBody = new Rectangle(main.X + pad, bodyY, Math.Max(1, main.Width - 2 * pad), Math.Max(1, main.Bottom - pad - bodyY));
 
-        LayoutLibrary();
-        LayoutSettings();
-        LayoutPlayback(footer);
-        LayoutAccount();
-        LayoutProviders();
-        dragPosition = null;
-        Scroll(0);
-        KeepSelectionVisible();
-        ScrollQueue(0);
+        return footer;
     }
 
     private void LayoutSidebar(int bottom)
@@ -115,17 +152,28 @@ internal sealed partial class PlayerMenu
 
     private void DrawFrame(SpriteBatch b)
     {
-        Fill(b, new Rectangle(0, 0, Game1.uiViewport.Width, Game1.uiViewport.Height), Color.Black * 0.55f);
+        float dim = EnteringGarden ? EntryProgress(.18f, 2.55f) : 1;
+        Fill(b, new Rectangle(0, 0, Game1.uiViewport.Width, Game1.uiViewport.Height), Color.Black * (.55f * dim));
+        if (gardenMode && LoadGarden(b.GraphicsDevice))
+        {
+            DrawGarden(b);
+            return;
+        }
         var shadow = new Rectangle(panel.X, panel.Y + 6, panel.Width, panel.Height);
         FillRounded(b, shadow, Color.Black * 0.27f, 18);
         FillRounded(b, panel, Line, 18);
         Rectangle interior = panel;
         interior.Inflate(-1, -1);
-        FillRounded(b, interior, choosingProvider && page != PlayerPage.Settings ? Theme.Rail : Surface, 17);
+        FillRounded(b, interior, Surface, 17);
     }
 
     private void DrawSidebar(SpriteBatch b)
     {
+        if (gardenMode)
+        {
+            DrawGardenSidebar(b);
+            return;
+        }
         // Fill the rail to its divider while retaining the shell's outside corners.
         if (stackedNavigation)
         {
@@ -136,7 +184,8 @@ internal sealed partial class PlayerMenu
         else
         {
             FillRounded(b, new Rectangle(sidebar.X, sidebar.Y, sidebar.Width + 17, sidebar.Height), Theme.Rail, 17);
-            Fill(b, new Rectangle(sidebar.X, sidebar.Bottom - 17, sidebar.Width, 17), Theme.Rail);
+            if (CanStream)
+                Fill(b, new Rectangle(sidebar.X, sidebar.Bottom - 17, sidebar.Width, 17), Theme.Rail);
             Fill(b, new Rectangle(sidebar.Right, sidebar.Top, 17, sidebar.Height), Surface);
             Fill(b, new Rectangle(sidebar.Right, sidebar.Top, 1, sidebar.Height), Line);
         }
@@ -156,10 +205,10 @@ internal sealed partial class PlayerMenu
         if (selected)
             FillRounded(b, new Rectangle(bounds.X, bounds.Y + 8, 3, bounds.Height - 16), Accent, 2);
         Color color = selected ? AccentHover : MutedInk;
-        if (stackedNavigation && bounds.Width < 144 && icon != MenuIcon.Switch)
+        if (bounds.Width < 112 || (stackedNavigation && bounds.Width < 144 && icon != MenuIcon.Switch))
         {
             bounds.Inflate(-5, 0);
-            DrawLabel(b, label, bounds, color, 0.91f, centered: true);
+            DrawLabel(b, label, bounds, color, 0.91f, centered: true, shrinkToFit: true);
             return;
         }
         DrawMenuIcon(b, icon, new Point(bounds.X + 17, bounds.Center.Y), color);
@@ -170,16 +219,29 @@ internal sealed partial class PlayerMenu
     {
         if (interactive && (selected || bounds.Contains(hover)))
             FillRounded(b, bounds, PlayingBackground, 8);
+        if (interactive && bounds.Width < 110)
+        {
+            DrawLabel(b, label, bounds, AccentHover, .92f, centered: true, shrinkToFit: true);
+            return;
+        }
         int size = Math.Min(36, bounds.Width / 3);
         var mark = new Rectangle(bounds.X + 4, bounds.Center.Y - size / 2, size, size);
         FillRounded(b, mark, PlayingBackground, 10);
         DrawMenuIcon(b, icon, mark.Center, AccentHover);
-        DrawLabel(b, label, new Rectangle(mark.Right + 8, bounds.Y, bounds.Right - mark.Right - 10, bounds.Height), Ink, 1.03f);
+        if (interactive || bounds.Width >= 112)
+            DrawLabel(b, label, new Rectangle(mark.Right + 8, bounds.Y, bounds.Right - mark.Right - 10, bounds.Height),
+                Ink, 1.03f, shrinkToFit: !interactive);
     }
 
     private void DrawClose(SpriteBatch b)
     {
         bool hovered = close.Contains(hover);
+        if (gardenMode)
+        {
+            Rectangle face = DrawWoodKey(b, close, KeyFinish.Russet, hovered);
+            DrawMenuIcon(b, MenuIcon.Close, face.Center, Cream);
+            return;
+        }
         if (hovered)
             FillRounded(b, close, PlayingBackground, 8);
         DrawMenuIcon(b, MenuIcon.Close, close.Center, hovered ? AccentHover : MutedInk);
