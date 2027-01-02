@@ -34,17 +34,18 @@ internal sealed class GameText : IDisposable
         DrawRasterLabel(batch, source, bounds, color, sizePx, centered, shrinkToFit, false);
     }
 
-    public void DrawSignLabel(SpriteBatch batch, string label, Rectangle bounds, Color color, int sizePx)
+    public void DrawSignLabel(SpriteBatch batch, string label, Rectangle bounds, Color color, int sizePx,
+        bool bold = true, int maxEm = 20)
     {
         if (bounds.Width > 0 && bounds.Height > 0)
-            DrawRasterLabel(batch, label, bounds, color, sizePx, centered: true, shrinkToFit: true, bold: true);
+            DrawRasterLabel(batch, label, bounds, color, sizePx, centered: true, shrinkToFit: true, bold, maxEm);
     }
 
     private void DrawRasterLabel(SpriteBatch batch, string source, Rectangle bounds, Color color, int sizePx,
-        bool centered, bool shrinkToFit, bool bold)
+        bool centered, bool shrinkToFit, bool bold, int maxEm = 0)
     {
         // Give fallback fonts the same shrink-to-fit behavior as the game's SpriteFont labels.
-        int limit = bold ? sizePx * 20 : shrinkToFit ? (int)MathF.Ceiling(bounds.Width * 1.45f) : bounds.Width;
+        int limit = maxEm > 0 ? sizePx * maxEm : shrinkToFit ? (int)MathF.Ceiling(bounds.Width * 1.45f) : bounds.Width;
         var key = new LabelKey(source, limit, sizePx, LocalizedContentManager.CurrentLanguageCode, bold);
         if (!rasterized.TryGetValue(key, out Texture2D? labelTexture))
         {

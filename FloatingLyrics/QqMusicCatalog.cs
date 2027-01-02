@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace FloatingLyrics;
 
-internal sealed class QqMusicCatalog : IStreamingMusicCatalog
+internal sealed class QqMusicCatalog : IStreamingMusicCatalog, IHeartCatalog
 {
     private const int PageSize = 100;
     private const int MaxPages = 50;
@@ -22,9 +22,32 @@ internal sealed class QqMusicCatalog : IStreamingMusicCatalog
 
     public MusicProvider Provider => MusicProvider.QqMusic;
 
-    public async Task<MusicSong[]> SearchAsync(string query, CancellationToken token)
+    public async Task<HeartBatch> GetHeartAsync(HeartRequest request, CancellationToken token)
+    {
+        JsonElement data = await web.CallAsync("music.recommend.TrackRelationServer", "GetRadarSong",
+            new { Page = request.Page, ReqType = 0, FavSongs = Array.Empty<long>(), EntranceSongs = Array.Empty<long>() },
+            token, account.RequireSession()).ConfigureAwait(false);
+        return ReadRadar(data);
+    }
+
+    internal static HeartBatch ReadRadar(JsonElement data)
+    {
+        if (MusicJson.Field(data, "VecSongs").ValueKind != JsonValueKind.Array)
+            throw new MusicServiceException("online.response");
+        MusicSong[] songs = MusicJson.Array(data, "VecSongs").Select(entry => ReadSong(MusicJson.Field(entry, "Track")))
+            .OfType<MusicSong>().ToArray();
+        JsonElement more = MusicJson.Field(data, "HasMore");
+        return new HeartBatch(songs, more.ValueKind == JsonValueKind.True || MusicJson.Number(data, "HasMore") > 0);
+    }
+
+    public Task<MusicSong[]> SearchAsync(string query, CancellationToken token)
     {
         account.RequireSession();
+        return SearchAsync(web, query, token);
+    }
+
+    internal static async Task<MusicSong[]> SearchAsync(QqMusicWeb web, string query, CancellationToken token)
+    {
         string searchId = Random.Shared.NextInt64(100_000_000_000_000_000L, 999_999_999_999_999_999L)
             .ToString(CultureInfo.InvariantCulture);
         var parameters = new
@@ -119,6 +142,11 @@ internal sealed class QqMusicCatalog : IStreamingMusicCatalog
     public async Task<LrcTimeline> GetLyricsAsync(MusicSong song, CancellationToken token)
     {
         JsonElement payload = await web.ReadLyricAsync(song.Mid, account.RequireSession(), token).ConfigureAwait(false);
+        return ReadLyrics(payload);
+    }
+
+    internal static LrcTimeline ReadLyrics(JsonElement payload)
+    {
         if (MusicJson.Number(payload, "code") != 0 || MusicJson.Number(payload, "retcode") != 0)
             return LrcTimeline.Empty;
         string text = MusicJson.Text(payload, "lyric");
@@ -236,6 +264,6 @@ internal sealed class QqMusicCatalog : IStreamingMusicCatalog
         return string.Empty;
     }
 
-    private static bool IsMid(string value) => value.Length is > 0 and <= 40 &&
+    internal static bool IsMid(string value) => value.Length is > 0 and <= 40 &&
         value.All(character => character is >= '0' and <= '9' or >= 'A' and <= 'Z' or >= 'a' and <= 'z');
 }

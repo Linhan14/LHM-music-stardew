@@ -175,7 +175,8 @@ internal sealed partial class PlayerMenu
                 Color mark = !selected && platform ? config.Provider switch
                 {
                     MusicProvider.QqMusic => QqTheme.Strong,
-                    MusicProvider.KuGouLite => SignInTheme.Strong,
+                    MusicProvider.KuGouLite or MusicProvider.KuGouMusic or MusicProvider.Follow => SignInTheme.Strong,
+                    MusicProvider.Local => GardenTheme.Strong,
                     _ => NetEaseTheme.Strong
                 } : ink;
                 DrawMenuIcon(b, icon, new Point(face.X + 15, face.Center.Y), mark * t);
@@ -185,8 +186,16 @@ internal sealed partial class PlayerMenu
             text.DrawSignLabel(b, T(key), face, ink * t, Math.Clamp(face.Height * 2 / 5, 13, 20));
         }
         Key(brand, ProviderLabel(config.Provider), ProviderIcon(config.Provider), accountOpen, KeyFinish.Brass, 2.34f);
-        Key(searchTab, "playlists.search-tab", MenuIcon.Search, !accountOpen && page is PlayerPage.Search or PlayerPage.Home, KeyFinish.Maple, 2.72f);
-        Key(playlistTab, "nav.playlists", MenuIcon.Library, !accountOpen && page == PlayerPage.Playlists, KeyFinish.Maple, 2.61f);
+        if (IsFollowing)
+        {
+            Key(searchTab, "follow.now", MenuIcon.Disc, page == PlayerPage.Home, KeyFinish.Maple, 2.72f);
+            Key(playlistTab, "follow.stop", MenuIcon.Close, false, KeyFinish.Maple, 2.61f);
+        }
+        else
+        {
+            Key(searchTab, "playlists.search-tab", MenuIcon.Search, !accountOpen && page is PlayerPage.Search or PlayerPage.Home, KeyFinish.Maple, 2.72f);
+            Key(playlistTab, "nav.playlists", MenuIcon.Library, !accountOpen && page == PlayerPage.Playlists, KeyFinish.Maple, 2.61f);
+        }
         Key(settingsTab, "nav.settings", MenuIcon.Settings, !accountOpen && page == PlayerPage.Settings, KeyFinish.Maple, 2.50f);
         Key(switchPlatform, "provider.switch", MenuIcon.Switch, false, KeyFinish.Oak, 2.39f);
     }
@@ -241,7 +250,7 @@ internal sealed partial class PlayerMenu
                 DrawMenuIcon(b, MenuIcon.Music, note, Cream * opacity);
             }
         }
-        if (CanToggle && OverRecord(hover.X, hover.Y))
+        if (!IsFollowing && CanToggle && OverRecord(hover.X, hover.Y))
         {
             int radius = playingBadge.Width / 8;
             Point center = playingBadge.Center;
@@ -251,21 +260,31 @@ internal sealed partial class PlayerMenu
         }
     }
 
-    private void DrawGardenHome(SpriteBatch b)
+    private void DrawSkyText(SpriteBatch b, string label, Rectangle bounds, int size)
+    {
+        text.DrawSignLabel(b, label, bounds, SkyInk, size);
+        bounds.Y -= Math.Max(1, size / 11);
+        text.DrawSignLabel(b, label, bounds, Color.White, size);
+    }
+
+    private void DrawGardenHeading(SpriteBatch b, string label)
     {
         int cx = HomeOpening.Center.X;
         int cy = HomeOpening.Y + 34;
         Rectangle title = WoodRect(cx - 189, cy - 29, 378, 58);
         int size = Math.Max(17, title.Height * 3 / 5);
-        text.DrawSignLabel(b, T("menu.listen"), title, SkyInk, size);
-        title.Y -= Math.Max(1, size / 11);
-        text.DrawSignLabel(b, T("menu.listen"), title, Color.White, size);
+        DrawSkyText(b, label, title, size);
         for (int side = -1; side <= 1; side += 2)
         {
             int x = cx + side * 207;
             DrawMenuIcon(b, MenuIcon.Music, WoodRect(x, cy, 1, 1).Center, SkyInk);
             Fill(b, WoodRect(x + side * 21 - 3, cy - 3, 6, 6), Color.White);
         }
+    }
+
+    private void DrawGardenHome(SpriteBatch b)
+    {
+        DrawGardenHeading(b, T("menu.listen"));
         DrawSearch(b, homeField);
         DrawButton(b, homeAction, T("online.search"), true, primary: true);
         if ((playback.NoticeKey ?? sessionNotice) is { } key)

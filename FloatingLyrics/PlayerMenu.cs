@@ -20,7 +20,9 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private readonly bool cinematicActive;
     private readonly Action toggleCinematicMode;
     private readonly Action<bool> saveCinematicEntry;
+    private readonly Action<bool> saveShowLyricsInGameMenu;
     private readonly Action<bool> saveHideLyricsDuringCutscenes;
+    private readonly Action<bool> savePauseMusicDuringCutscenes;
     private readonly Action<string> warn;
     private readonly TextBox searchBox;
 
@@ -50,16 +52,20 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private TrackTable libraryTable;
 
     private bool IsLibraryPage => page is PlayerPage.Search or PlayerPage.Playlists;
-    public bool CanUseCinematicShortcut => page == PlayerPage.Settings && delayInput is null && !queueOpen && editingShortcut is null &&
+    public bool CanUseCinematicShortcut => page == PlayerPage.Settings && delayInput is null && !queueOpen && !togetherOpen && editingShortcut is null &&
         editingColor is null && !scrollGrab.HasValue;
 
     public PlayerMenu(MusicPlayback playback, LyricRenderer renderer, GameText text, ITranslationHelper translations,
         IReadOnlyDictionary<MusicProvider, MusicService> services, ModConfig config, Action<MusicProvider> saveProvider, Action<LyricStyle> saveStyle,
         Action<LyricParticleStyle> saveParticleStyle, Action<int> saveVolume, bool cinematicActive, Action toggleCinematicMode,
-        Action<bool> saveCinematicEntry, Action<bool> saveHideLyricsDuringCutscenes,
-        Func<SButton, SButton, bool> saveShortcuts, Action<IdleSettings> saveIdle, Action<string> warn)
+        Action<bool> saveCinematicEntry, Action<bool> saveShowLyricsInGameMenu,
+        Action<bool> saveHideLyricsDuringCutscenes, Action<bool> savePauseMusicDuringCutscenes,
+        Func<SButton, SButton, bool> saveShortcuts, Action<IdleSettings> saveIdle, Action<string> warn,
+        TogetherSession? together = null)
     {
         this.playback = playback;
+        this.together = together;
+        togetherOpen = together?.Role == TogetherRole.Invited;
         this.renderer = renderer;
         this.text = text;
         this.translations = translations;
@@ -72,7 +78,9 @@ internal sealed partial class PlayerMenu : IClickableMenu
         this.cinematicActive = cinematicActive;
         this.toggleCinematicMode = toggleCinematicMode;
         this.saveCinematicEntry = saveCinematicEntry;
+        this.saveShowLyricsInGameMenu = saveShowLyricsInGameMenu;
         this.saveHideLyricsDuringCutscenes = saveHideLyricsDuringCutscenes;
+        this.savePauseMusicDuringCutscenes = savePauseMusicDuringCutscenes;
         this.saveShortcuts = saveShortcuts;
         this.saveIdle = saveIdle;
         this.warn = warn;
@@ -81,7 +89,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
             { textLimit = 96, limitWidth = false };
         searchBox.OnEnterPressed += _ => Search();
         page = PlayerPage.Home;
-        if (config.Provider == MusicProvider.None || (!SignedIn && !account.HasSession))
+        if (config.Provider == MusicProvider.None || (!SignedIn && (IsLocal || !account.HasSession)))
             OpenProviderPicker();
         else if (!SignedIn)
             OpenAccountPanel();
@@ -96,7 +104,9 @@ internal sealed partial class PlayerMenu : IClickableMenu
         if (EnteringGarden)
             return;
         var next = new Point(x, y);
-        if (choosingProvider && next != hover && ProviderAt(next) != MusicProvider.None)
+        if (IsLocal && next != hover)
+            localFocus = 0;
+        if (choosingProvider && next != hover && ProviderAt(next) is not null)
             showProviderFocus = false;
         hover = next;
     }
@@ -116,6 +126,11 @@ internal sealed partial class PlayerMenu : IClickableMenu
         if (AssemblingScan)
         {
             scanTime = ScanSeconds;
+            return;
+        }
+        if (TogetherVisible && togetherOpen)
+        {
+            ClickTogether(x, y);
             return;
         }
         if (delayInput is not null && (!settingsView.Contains(x, y) || !delayValue.Contains(x, y)))
@@ -145,9 +160,19 @@ internal sealed partial class PlayerMenu : IClickableMenu
                 ClickAccount(x, y);
             return;
         }
+        if (TogetherVisible && togetherButton.Contains(x, y))
+        {
+            OpenTogether();
+            return;
+        }
         if (switchPlatform.Contains(x, y))
         {
             OpenProviderPicker();
+            return;
+        }
+        if (IsFollowing)
+        {
+            ClickFollow(x, y);
             return;
         }
         if (brand.Contains(x, y))
@@ -210,6 +235,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
     {
         if (view == LibraryView.Search && searchAction.Contains(x, y))
             Search();
+        else if (IsLocal && view == LibraryView.AccountPlaylists && playAll.Contains(x, y))
+            OpenAccountPanel();
         else if (view != LibraryView.Search && refresh.Contains(x, y))
             RefreshLibrary();
         else if (CanStream && view == LibraryView.PlaylistTracks && playAll.Contains(x, y))
@@ -268,7 +295,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     public override void receiveScrollWheelAction(int direction)
     {
-        if (EnteringGarden)
+        if (EnteringGarden || TogetherVisible && togetherOpen)
             return;
         if (page == PlayerPage.Settings && !queueOpen && (!ShowSidebar || !accountOpen) &&
             !draggingVolume && !dragPosition.HasValue && !draggingColor && !scrollGrab.HasValue &&
@@ -314,6 +341,11 @@ internal sealed partial class PlayerMenu : IClickableMenu
                 ReleaseProviderScene();
             return;
         }
+        if (TogetherVisible && togetherOpen)
+        {
+            TogetherKey(key);
+            return;
+        }
         if (page == PlayerPage.Settings && !queueOpen)
         {
             if (HandleSettingsKey(key) || !ShowSidebar)
@@ -324,10 +356,27 @@ internal sealed partial class PlayerMenu : IClickableMenu
             HandleProviderKey(key);
             return;
         }
+        if (IsFollowing)
+        {
+            switch (key)
+            {
+                case Keys.Escape: exitThisMenu(); break;
+                case Keys.Tab or Keys.L: OpenProviderPicker(); break;
+                case Keys.F5: playback.RetryFollow(); break;
+                case Keys.Left or Keys.Right when page == PlayerPage.Home && playback.CanAlignFollow && playback.HasFollowTimeline:
+                    playback.AlignFollow(playback.PositionMs + (key == Keys.Left ? -1000 : 1000));
+                    break;
+                case Keys.G: OpenSettings(SettingsGroup.Style); break;
+                case Keys.P: OpenSettings(SettingsGroup.Particles); break;
+            }
+            return;
+        }
         if (accountOpen || !ShowSidebar)
         {
             if (AssemblingScan && key is Keys.Enter or Keys.Space or Keys.F5)
                 scanTime = ScanSeconds;
+            else if (IsLocal && key is Keys.Enter or Keys.Space or Keys.Tab or Keys.Escape or Keys.L)
+                HandleLocalKey(key);
             else if (key == Keys.Enter || (key == Keys.F5 && !SignedIn && !WebsitePending))
                 UseAccountAction();
             else if (key == Keys.Tab || (!ShowSidebar && (key is Keys.Escape or Keys.L)))
@@ -346,6 +395,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         {
             case Keys.Escape or Keys.Back when queueOpen: queueOpen = false; break;
             case Keys.Escape: exitThisMenu(); break;
+            case Keys.T when TogetherVisible: OpenTogether(); break;
             case Keys.Space: Toggle(); break;
             case Keys.Left: playback.Seek(playback.PositionMs - SkipMs); break;
             case Keys.Right: playback.Seek(playback.PositionMs + SkipMs); break;
@@ -404,7 +454,6 @@ internal sealed partial class PlayerMenu : IClickableMenu
         {
             case CinematicControl.Mode: toggleCinematicMode(); break;
             case CinematicControl.EntryAnimation: saveCinematicEntry(!config.AnimateCinematicEntry); break;
-            case CinematicControl.CutsceneLyrics: saveHideLyricsDuringCutscenes(!config.HideLyricsDuringCutscenes); break;
         }
     }
 
@@ -433,6 +482,17 @@ internal sealed partial class PlayerMenu : IClickableMenu
         if (ShowingScan)
             scanTime += time.ElapsedGameTime.TotalSeconds;
         UpdateAccount();
+        if (togetherOpen && TogetherVisible)
+        {
+            togetherTime += time.ElapsedGameTime.TotalSeconds;
+            RefreshTogetherPeers();
+        }
+        if (queueOpen && playback.QueueCount == 0)
+            queueOpen = false;
+        else if (queueOpen && (queueMode != playback.Mode || (playback.Mode == PlaybackMode.Heart || playback.IsListening) && queueTrack != playback.Song))
+            FocusCurrentQueueTrack();
+        else if (queueOpen && playback.IsListening)
+            ScrollQueue(0);
         if (playback.NoticeKey == "online.login")
         {
             RequireNewSignIn();
@@ -466,6 +526,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         CloseAccountPanel();
         ReleaseProviderScene();
         garden?.Dispose();
+        togetherArt?.Dispose();
         ReleaseSettingsPreview();
         settingsClip.Dispose();
         base.cleanupBeforeExit();
@@ -499,6 +560,8 @@ internal sealed partial class PlayerMenu : IClickableMenu
             DrawSidebar(b);
             if (accountOpen)
                 DrawAccount(b);
+            else if (IsFollowing && page == PlayerPage.Home)
+                DrawFollow(b);
             else if (GardenLanding)
                 DrawGardenHome(b);
             else if (IsLibraryPage)
@@ -509,10 +572,12 @@ internal sealed partial class PlayerMenu : IClickableMenu
                 DrawHome(b);
             if (queueOpen)
                 DrawQueue(b);
-            if (CanStream)
+            if (ShowPlaybackBar)
                 DrawPlayback(b);
         }
         DrawClose(b);
+        if (TogetherVisible)
+            DrawTogether(b);
     }
 
     private void DrawLibrary(SpriteBatch b)
@@ -528,10 +593,15 @@ internal sealed partial class PlayerMenu : IClickableMenu
                 DrawLabel(b, T("nav.playlists"), pageTitle, Ink, 1.18f, shrinkToFit: true);
                 if (entries.Length > 0)
                 {
-                    var heading = new Rectangle(pageBody.X, refresh.Y, refresh.X - pageBody.X - 8, refresh.Height);
+                    var heading = new Rectangle(pageBody.X, refresh.Y, (IsLocal ? playAll : refresh).X - pageBody.X - 8, refresh.Height);
                     string imported = translations.Get("playlists.imported", new { count = entries.Length }).ToString();
-                    DrawLabel(b, imported, heading, MutedInk, 0.91f, shrinkToFit: true);
+                    if (IsLocal && heading.Width < 135)
+                        text.DrawSignLabel(b, imported, heading, MutedInk, 13);
+                    else
+                        DrawLabel(b, imported, heading, MutedInk, 0.91f, shrinkToFit: true);
                 }
+                if (IsLocal)
+                    DrawButton(b, playAll, T("local.add"), true, primary: true);
                 DrawButton(b, refresh, T("menu.refresh"), request is null);
                 break;
             case LibraryView.PlaylistTracks:
@@ -544,7 +614,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         }
 
         if ((notice ?? playback.NoticeKey ?? sessionNotice) is { } status)
-            DrawLabel(b, T(status), libraryStatus, MutedInk, 0.85f, shrinkToFit: IsKuGou);
+            DrawLabel(b, T(status), libraryStatus, MutedInk, 0.85f, shrinkToFit: IsKuGou || IsLocal);
 
         if (entries.Length > 0 && libraryTable.Header.Height > 0)
             DrawTableHeader(b, libraryTable.Header, view != LibraryView.AccountPlaylists);
@@ -576,7 +646,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         name.X += 12;
         name.Width -= 24 + DetailWidth(row.Width);
         if (detail is not null)
-            DrawLabel(b, detail, DetailColumn(row), MutedInk, 0.81f, centered: true);
+            DrawLabel(b, detail, DetailColumn(row), MutedInk, 0.81f, centered: true, shrinkToFit: IsLocal);
         Color labelColor = unavailable ? MutedInk : active ? AccentHover : Ink;
         if (entry.Song is { } track && HasArtistColumn(row))
         {
@@ -637,7 +707,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         bool empty = string.IsNullOrEmpty(searchBox.Text);
         DrawMenuIcon(b, MenuIcon.Search, new Point(field.X + 19, field.Center.Y - 1), MutedInk);
         var label = new Rectangle(field.X + 36, field.Y, field.Width - 45, field.Height);
-        DrawLabel(b, empty ? T("online.placeholder") : searchBox.Text,
+        DrawLabel(b, empty ? T(IsLocal ? "local.search" : "online.placeholder") : searchBox.Text,
             label, empty ? MutedInk : Ink, gardenMode ? Math.Clamp(field.Height / 42f, .73f, .95f) : .95f, shrinkToFit: empty);
     }
 
@@ -724,27 +794,37 @@ internal sealed partial class PlayerMenu : IClickableMenu
 
     private void PlaySong(MusicSong song)
     {
+        if (playback.IsListening)
+        {
+            OpenTogether();
+            return;
+        }
         if (CanStream && song.CanPlay)
         {
             dragPosition = null;
             notice = null;
             if (view == LibraryView.PlaylistTracks)
-                playback.PlayPlaylist(PlaylistSongs(), song);
+                playback.PlayPlaylist(PlaylistSongs(), song, openedPlaylist?.Id ?? 0);
             else
                 playback.Play(song);
         }
         else
-            notice = "online.unavailable";
+            notice = IsLocal ? "local.audio-error" : "online.unavailable";
     }
 
     private void PlayAll()
     {
+        if (playback.IsListening)
+        {
+            OpenTogether();
+            return;
+        }
         if (request is not null || !hasPlayableTracks)
             return;
 
         dragPosition = null;
         notice = null;
-        playback.PlayPlaylist(PlaylistSongs());
+        playback.PlayPlaylist(PlaylistSongs(), playlistId: openedPlaylist?.Id ?? 0);
     }
 
     private IEnumerable<MusicSong> PlaylistSongs() => entries.Select(entry => entry.Song).OfType<MusicSong>();
@@ -792,7 +872,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         {
             MusicPlaylist[] playlists = await catalog.GetAccountPlaylistsAsync(token).ConfigureAwait(false);
             return playlists.Select(playlist => new LibraryEntry(playlist.Name, Playlist: playlist)).ToArray();
-        }, "playlists.importing");
+        }, IsLocal ? "local.loading" : "playlists.importing");
     }
 
     private void OpenPlaylist(MusicPlaylist playlist)
@@ -835,7 +915,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
             status = view switch
             {
                 LibraryView.Search => "online.no-results",
-                LibraryView.AccountPlaylists => "playlists.empty",
+                LibraryView.AccountPlaylists => IsLocal ? "local.empty" : "playlists.empty",
                 _ => "playlists.empty-tracks"
             };
         }
@@ -876,7 +956,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
         catch (Exception error)
         {
             warn($"Could not read music library results ({error.GetType().Name}).");
-            return new LibraryResult(Array.Empty<LibraryEntry>(), "online.request-error");
+            return new LibraryResult(Array.Empty<LibraryEntry>(), IsLocal ? "local.read-error" : "online.request-error");
         }
     }
 
@@ -923,8 +1003,14 @@ internal sealed partial class PlayerMenu : IClickableMenu
         }
         Color fill = !enabled ? TrackBackground : primary ? (highlighted ? AccentHover : Accent) : highlighted ? HoverBackground : TrackBackground;
         FillRounded(b, rect, fill, 8);
+        if (IsLocal && rect.Width < 80)
+        {
+            rect.Inflate(-3, 0);
+            text.DrawSignLabel(b, label, rect, primary && enabled ? Color.White : enabled ? Ink : MutedInk, 14);
+            return;
+        }
         DrawLabel(b, label, new Rectangle(rect.X + 4, rect.Y, rect.Width - 8, rect.Height),
-            primary && enabled ? Color.White : enabled ? Ink : MutedInk, 0.90f, centered: true, shrinkToFit: !ShowSidebar || IsKuGou);
+            primary && enabled ? Color.White : enabled ? Ink : MutedInk, 0.90f, centered: true, shrinkToFit: !ShowSidebar || IsKuGou || IsLocal);
     }
 
     private void DrawLabel(SpriteBatch b, string source, Rectangle rect, Color color, float scale = 1, bool centered = false, bool shrinkToFit = false)
@@ -965,7 +1051,7 @@ internal sealed partial class PlayerMenu : IClickableMenu
     private string T(string key) => translations.Get(key).ToString();
 
     private enum PlayerPage { Home, Search, Playlists, Settings }
-    private enum CinematicControl { Mode, EntryAnimation, CutsceneLyrics }
+    private enum CinematicControl { Mode, EntryAnimation }
     private enum LibraryView { Search, AccountPlaylists, PlaylistTracks }
     private sealed record LibraryEntry(string Label, MusicSong? Song = null, MusicPlaylist? Playlist = null);
     private sealed record LibraryResult(LibraryEntry[] Entries, string? Error = null);

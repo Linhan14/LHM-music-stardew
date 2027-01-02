@@ -6,21 +6,62 @@ using System.Text.Json;
 
 namespace FloatingLyrics;
 
-// Read-only concept edition lists, following Spica-Kg's field mapping (see Spica-Kg-LICENSE.txt).
-internal sealed class KuGouLiteCatalog : IStreamingMusicCatalog
+// Read-only KuGou lists, following Spica-Kg's field mapping (see Spica-Kg-LICENSE.txt).
+internal sealed class KuGouCatalog : IStreamingMusicCatalog, IHeartCatalog
 {
-    private readonly KuGouLiteAccount account;
-    public MusicProvider Provider => MusicProvider.KuGouLite;
+    private readonly KuGouAccount account;
+    public MusicProvider Provider => account.Client.Provider;
 
-    public KuGouLiteCatalog(KuGouLiteAccount account) => this.account = account;
+    public KuGouCatalog(KuGouAccount account) => this.account = account;
 
-    public async Task<MusicSong[]> SearchAsync(string query, CancellationToken token)
+    public async Task<HeartBatch> GetHeartAsync(HeartRequest request, CancellationToken token)
+    {
+        JsonElement data = await account.Client.HeartRadioAsync(account.Current, request, token).ConfigureAwait(false);
+        return ReadHeartRadio(data);
+    }
+
+    internal static HeartBatch ReadHeartRadio(JsonElement data)
+    {
+        if (MusicJson.Field(data, "song_list").ValueKind != JsonValueKind.Array)
+            throw new MusicServiceException("online.response");
+        var songs = new List<MusicSong>();
+        foreach (JsonElement item in MusicJson.Array(data, "song_list"))
+        {
+            if (MapTrack(item, songs.Count + 1) is not { CanPlay: true } track)
+                continue;
+            long radioId = MusicJson.Number(item, "songid");
+            long id = track.Id > 0 ? track.Id : MusicJson.Number(item, "album_audio_id");
+            if (id <= 0)
+                id = radioId;
+            long seconds = MusicJson.Number(item, "time_length");
+            if (seconds <= 0)
+                seconds = MusicJson.Number(item, "duration");
+            string artist = track.Artist.Length > 0 ? track.Artist : FirstText(item, "singername", "singer_name");
+            if (artist.Length == 0)
+                artist = string.Join("、", MusicJson.Array(item, "authors").Select(a => FirstText(a, "author_name", "name"))
+                    .Where(name => name.Length > 0));
+            songs.Add(track with
+            {
+                Id = id > 0 ? id : -Convert.ToInt64(track.Mid[..14], 16),
+                RadioSongId = radioId,
+                Artist = artist,
+                DurationMs = track.DurationMs > 0 ? track.DurationMs : seconds is > 0 and < 86400 ? seconds * 1000 : 0
+            });
+        }
+        JsonElement mark = MusicJson.Field(data, "cur_mark");
+        return new HeartBatch(songs.ToArray(), Cursor: mark.ValueKind is JsonValueKind.String or JsonValueKind.Number ? mark.ToString() : "");
+    }
+
+    public Task<MusicSong[]> SearchAsync(string query, CancellationToken token) =>
+        SearchAsync(account.Client, account.Current.Device, query, token);
+
+    internal static async Task<MusicSong[]> SearchAsync(KuGouClient client, string device, string query, CancellationToken token)
     {
         query = query.Trim();
         if (query.Length == 0)
             return Array.Empty<MusicSong>();
 
-        JsonElement data = await account.Client.SearchAsync(account.Current.Device, query, token).ConfigureAwait(false);
+        JsonElement data = await client.SearchAsync(device, query, token).ConfigureAwait(false);
         JsonElement list = MusicJson.Field(data, "lists");
         if (list.ValueKind != JsonValueKind.Array)
             throw new MusicServiceException("online.response");
@@ -44,7 +85,7 @@ internal sealed class KuGouLiteCatalog : IStreamingMusicCatalog
 
     public async Task<MusicPlaylist[]> GetAccountPlaylistsAsync(CancellationToken token)
     {
-        KuGouLiteSession session = account.Current;
+        KuGouSession session = account.Current;
         var lists = new List<MusicPlaylist>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (int page = 1; page <= 20; page++)
@@ -71,7 +112,7 @@ internal sealed class KuGouLiteCatalog : IStreamingMusicCatalog
                 int count = ReadCount(item, "count") ?? ReadCount(item, "filecount") ?? ReadCount(item, "m_count") ?? -1;
                 lists.Add(new MusicPlaylist(MusicJson.Number(item, "listid"), name, count, CollectionId: key));
             }
-            if (items.GetArrayLength() < KuGouLiteClient.ListsPerPage)
+            if (items.GetArrayLength() < KuGouClient.ListsPerPage)
                 break;
         }
         return lists.ToArray();
@@ -85,7 +126,7 @@ internal sealed class KuGouLiteCatalog : IStreamingMusicCatalog
     {
         if (string.IsNullOrWhiteSpace(playlist.CollectionId))
             throw new MusicServiceException("kugou.collection-error");
-        KuGouLiteSession session = account.Current;
+        KuGouSession session = account.Current;
         var tracks = new List<MusicSong>();
         int offset = 0;
         for (int page = 0; page < 200; page++)
@@ -105,7 +146,7 @@ internal sealed class KuGouLiteCatalog : IStreamingMusicCatalog
                     tracks.Add(track);
             }
             long total = MusicJson.Number(data, "count");
-            if (total > 0 ? offset >= total : count < KuGouLiteClient.TracksPerPage)
+            if (total > 0 ? offset >= total : count < KuGouClient.TracksPerPage)
                 break;
         }
         return tracks.ToArray();
@@ -189,7 +230,8 @@ internal sealed class KuGouLiteCatalog : IStreamingMusicCatalog
                         continue;
                     // These concept-edition hosts serve HTTP only. Preserve the original link only when
                     // the authenticated HTTPS response supplies both the expected byte count and file hash.
-                    if (hash.Length > 0 && size > 0 && address.IdnHost is ("fs.youthandroid.kugou.com" or "fs.youthandroid2.kugou.com") &&
+                    if (Provider == MusicProvider.KuGouLite && hash.Length > 0 && size > 0 &&
+                        address.IdnHost is ("fs.youthandroid.kugou.com" or "fs.youthandroid2.kugou.com") &&
                         value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
                         address.Query.Length == 0 && address.Fragment.Length == 0)
                         address = new Uri(value);
@@ -222,7 +264,12 @@ internal sealed class KuGouLiteCatalog : IStreamingMusicCatalog
     {
         if (!account.HasSession || !song.CanPlay || !ValidHash(song.Mid))
             return LrcTimeline.Empty;
-        JsonElement search = await account.Client.LyricCandidatesAsync(song, token).ConfigureAwait(false);
+        return await ReadLyricsAsync(account.Client, song, token).ConfigureAwait(false);
+    }
+
+    internal static async Task<LrcTimeline> ReadLyricsAsync(KuGouClient client, MusicSong song, CancellationToken token)
+    {
+        JsonElement search = await client.LyricCandidatesAsync(song, token).ConfigureAwait(false);
         foreach (JsonElement candidate in MusicJson.Array(search, "candidates").Take(5))
         {
             string hash = MusicJson.Text(candidate, "hash");
@@ -232,7 +279,7 @@ internal sealed class KuGouLiteCatalog : IStreamingMusicCatalog
             string key = MusicJson.Text(candidate, "accesskey");
             if (id.Length is 0 or > 24 || !id.All(c => c is >= '0' and <= '9') || key.Length is 0 or > 512)
                 continue;
-            JsonElement response = await account.Client.LyricContentAsync(id, key, token).ConfigureAwait(false);
+            JsonElement response = await client.LyricContentAsync(id, key, token).ConfigureAwait(false);
             string content = MusicJson.Text(response, "content");
             if (content.Length is 0 or > 1024 * 1024)
                 continue;
@@ -287,7 +334,7 @@ internal sealed class KuGouLiteCatalog : IStreamingMusicCatalog
         return ValidHash(hash) ? hash.ToLowerInvariant() : string.Empty;
     }
 
-    private static bool ValidHash(string value) =>
+    internal static bool ValidHash(string value) =>
         value.Length == 32 && value.All(Uri.IsHexDigit) && value.Any(c => c != '0');
 
     private static string FirstText(JsonElement item, params string[] fields)

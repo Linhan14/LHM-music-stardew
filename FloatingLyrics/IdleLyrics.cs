@@ -19,7 +19,7 @@ internal sealed class IdleLyrics : IDisposable
     private float from;
     private float ageMs;
     private float duration;
-    private Season exitSeason;
+    private Season? exitSeason;
     private float sungFraction = 1;
 
     internal int First { get; private set; }
@@ -30,23 +30,24 @@ internal sealed class IdleLyrics : IDisposable
     private float Progress => duration <= 0 ? 1 : LyricTransition.Ease(ageMs / duration);
 
     public void Update(LrcTimeline source, string song, long positionMs, float elapsedMs, int rows,
-        Season season, bool animate, bool leaving, float currentFraction = 1)
+        Season? season, bool animate, bool leaving, float currentFraction = 1)
     {
         for (int i = trails.Count - 1; i >= 0; i--)
         {
             Trail tail = trails[i];
             tail.AgeMs += elapsedMs;
-            if (tail.AgeMs >= LyricTransition.DissolveMs)
+            if (!season.HasValue || tail.AgeMs >= LyricTransition.DissolveMs)
             {
                 trails.RemoveAt(i);
                 Release(tail.Index);
             }
         }
+        if (!leaving || !season.HasValue)
+            exitSeason = season;
         if (leaving)
             return;
 
         sungFraction = currentFraction;
-        exitSeason = season;
         ageMs += elapsedMs;
         int index = source.VerseAt(positionMs);
         int focus = source.At(positionMs, out long? next) is null ? -1 : index;
@@ -69,14 +70,14 @@ internal sealed class IdleLyrics : IDisposable
         from = Offset;
         if (first > First)
         {
-            if (animate && visuals.ContainsKey(First))
+            if (animate && season is { } trailSeason && visuals.ContainsKey(First))
             {
                 if (trails.Count == 9)
                 {
                     Release(trails[0].Index);
                     trails.RemoveAt(0);
                 }
-                trails.Add(new Trail(First, First - from, season));
+                trails.Add(new Trail(First, First - from, trailSeason));
             }
             else
                 Release(First);
@@ -175,15 +176,15 @@ internal sealed class IdleLyrics : IDisposable
             float inset = view.Width * 0.095f + visual.Size.X * scale / 2;
             Vector2 center = new(left ? inset : view.Width - inset, top + step * row + slide);
             float exit = motion.ExitMs - Math.Max(0, row + 1) * 32;
-            if (trail is not null || (motion.Leaving && config.AnimateLyrics && exit > 0))
+            if ((trail?.Season ?? exitSeason) is { } season && (trail is not null || (motion.Leaving && exit > 0)))
             {
                 float age = trail?.AgeMs ?? exit;
                 float tailFade = 1 - LyricTransition.Ease((motion.ExitMs - 780) / 810);
-                visual.DrawDissolve(renderer, batch, center, 0, scale, left ? -18 : 18, trail?.Season ?? exitSeason,
+                visual.DrawDissolve(renderer, batch, center, 0, scale, left ? -18 : 18, season,
                     age, opacity * alpha * tailFade, style, unit);
             }
             else
-                visual.Draw(batch, center, 0, opacity * alpha * (config.AnimateLyrics ? 1 : fade), style, scale,
+                visual.Draw(batch, center, 0, opacity * alpha * (exitSeason.HasValue ? 1 : fade), style, scale,
                     index >= 0 && index == Focus ? sungFraction : 1);
         }
     }

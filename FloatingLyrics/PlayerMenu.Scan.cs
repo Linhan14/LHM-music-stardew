@@ -84,21 +84,21 @@ internal sealed partial class PlayerMenu
             b.Draw(image, scene, Color.White);
         }
 
-        // The two spare signs break apart. The selected one is the same sprite
+        // The spare signs leave. The selected one is the same sprite
         // throughout, first riding the sill, then capping the growing frame.
         float withdraw = MathHelper.SmoothStep(0, 1, (float)scanTime / .47f);
         if (withdraw < 1)
         {
-            Spare(MusicProvider.QqMusic, qqChoice, "qq", qqLift, 1);
-            Spare(MusicProvider.NetEase, netEaseChoice, "netease", netEaseLift, 0);
-            Spare(MusicProvider.KuGouLite, kuGouChoice, "kugou", kuGouLift, 2);
+            DrawPageSign(b, art, 1, (float)Math.Max(0, providerTime - SignEnd), 1 - withdraw);
+            foreach (MusicProvider provider in VisibleProviders)
+            {
+                if (provider == config.Provider)
+                    continue;
+                var spare = ProviderSign(provider);
+                DrawWoodSign(b, art, spare.Board, spare.Track, spare.Lift, 1 - withdraw, Bob(spare.Bob));
+            }
         }
-        var (start, track, lift, index) = config.Provider switch
-        {
-            MusicProvider.QqMusic => (qqChoice, "qq", qqLift, 1),
-            MusicProvider.KuGouLite => (kuGouChoice, "kugou", kuGouLift, 2),
-            _ => (netEaseChoice, "netease", netEaseLift, 0)
-        };
+        var (start, track, lift, index) = ProviderSign(config.Provider);
         float glide = MathHelper.SmoothStep(0, 1, (float)scanTime / .86f);
         float rise = MathHelper.SmoothStep(0, 1, (phase - .28f) / .56f);
         Rectangle top = BlendBounds(ScanRect(421, 338, 158, 44), accountTitle, rise);
@@ -116,17 +116,14 @@ internal sealed partial class PlayerMenu
         Button(close, 428, 100);
         Button(accountAction, config.Provider switch
         {
-            MusicProvider.QqMusic => 400, MusicProvider.KuGouLite => 600, _ => 200
+            MusicProvider.QqMusic or MusicProvider.Local => 400,
+            MusicProvider.KuGouLite or MusicProvider.KuGouMusic => 600,
+            _ => 200
         }, 204, scanActions.Enabled);
         if (scanActions.Alternate)
-            Button(alternateAction, 800, 204);
+            Button(alternateAction, 800, 204, !IsLocal || scanActions.Enabled);
 
         float Bob(int i) => FloatOffset((float)Math.Max(0, providerTime - SignEnd), i);
-        void Spare(MusicProvider provider, Rectangle board, string name, float raised, int i)
-        {
-            if (provider != config.Provider)
-                DrawWoodSign(b, art, board, name, raised, 1 - withdraw, Bob(i));
-        }
         void Button(Rectangle target, int x, int y, bool enabled = true)
         {
             int width = y == 100 ? 40 : 128;
@@ -165,7 +162,8 @@ internal sealed partial class PlayerMenu
 
     private Rectangle RaisedScanButton(Rectangle rect, bool enabled)
     {
-        if (enabled && !AssemblingScan && !ReturningToMaple && rect.Contains(hover))
+        if (enabled && !AssemblingScan && !ReturningToMaple && (rect.Contains(hover) ||
+            IsLocal && (localFocus == 1 && rect == accountAction || localFocus == 2 && rect == alternateAction)))
             rect.Offset(0, -2);
         return rect;
     }
@@ -173,10 +171,29 @@ internal sealed partial class PlayerMenu
     private void DrawScanContent(SpriteBatch b)
     {
         LayoutScanActions();
+        if (artUnavailable)
+        {
+            Label(T(ProviderLabel(config.Provider)), accountTitle, ScanInk, 18);
+            Label("←", signInSwitch, ScanInk, 20);
+            Label(T("nav.settings"), settingsButton, ScanInk, 12);
+            Label("×", close, ScanInk, 20);
+        }
+        string? hint = signInSwitch.Contains(hover) ? (IsLocal && localFromPlayer ? "playlists.back" : "provider.switch") :
+            settingsButton.Contains(hover) ? "nav.settings" : close.Contains(hover) ? "menu.close" : null;
+        if (IsLocal)
+        {
+            Label(T("local.instructions"), accountHint, ScanInk, 13);
+            DrawLocalImport(b);
+            Label(T(hint ?? (localImport is null ? "local.private" : "local.loading")), accountStatus, ScanInk, 12);
+            ActionLabel(accountAction, T("local.folder"), scanActions.Enabled, true);
+            ActionLabel(alternateAction, T("local.files"), scanActions.Enabled, false);
+            return;
+        }
         LoginPrompt prompt = accountRequest?.Prompt ?? new LoginPrompt("account.generating");
         string instructions = config.Provider switch
         {
             MusicProvider.KuGouLite => "kugou.instructions",
+            MusicProvider.KuGouMusic => "kugou-music.instructions",
             MusicProvider.QqMusic => "qq.instructions",
             _ => "account.instructions"
         };
@@ -189,21 +206,12 @@ internal sealed partial class PlayerMenu
         string action = WebsitePending ? "account.web-cancel" :
             IsKuGou && account.HasSession && !prompt.HasQr ? "kugou.retry" :
             prompt.HasQr ? "account.refresh" : "account.retry";
-        if (artUnavailable)
-        {
-            Label(T(ProviderLabel(config.Provider)), accountTitle, ScanInk, 18);
-            Label("←", signInSwitch, ScanInk, 20);
-            Label(T("nav.settings"), settingsButton, ScanInk, 12);
-            Label("×", close, ScanInk, 20);
-        }
         Label(T(WebsitePending ? "account.web-waiting" : instructions), accountHint, ScanInk, 12);
         if (prompt.HasQr)
             DrawQr(b, prompt);
         else
             DrawScanNotice(b, T(accountError ?? (WebsitePending ? "account.web-instructions" : status)));
 
-        string? hint = signInSwitch.Contains(hover) ? "provider.switch" :
-            settingsButton.Contains(hover) ? "nav.settings" : close.Contains(hover) ? "menu.close" : null;
         if (hint is not null || prompt.HasQr)
             Label(T(hint ?? status), accountStatus, ScanInk, 13);
         else if (accountError is null && !WebsitePending)

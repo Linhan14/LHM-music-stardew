@@ -4,12 +4,14 @@ using System.Text.Json;
 
 namespace FloatingLyrics;
 
-internal enum MusicProvider { None, NetEase, QqMusic, KuGouLite }
+internal enum MusicProvider { None, NetEase, QqMusic, KuGouLite, Local, KuGouMusic, Follow }
 
 internal sealed record MusicSong(long Id, string Title, string Artist, bool CanPlay, string Mid = "", string MediaMid = "",
-    long DurationMs = 0, long AlbumId = 0)
+    long DurationMs = 0, long AlbumId = 0, string? LocalPath = null)
 {
     public string Label => Artist.Length == 0 ? Title : $"{Title} - {Artist}";
+    // KuGou's radio feedback ID differs from the MixSongID used in the library.
+    public long RadioSongId { get; init; }
 }
 
 internal sealed record MusicPlaylist(long Id, string Name, int TrackCount, int DirectoryId = 0, string? CollectionId = null);
@@ -63,6 +65,16 @@ internal interface IPlayableMusicCatalog : IMusicCatalog
     Task<Stream> OpenAudioAsync(MusicSong song, MusicAudioDownload download, CancellationToken token);
 }
 
+// A recommendation contains track metadata only. Playback and lyric access
+// always go through the same account and catalog as a manually selected song.
+internal sealed record HeartRequest(MusicSong Song, long PlaylistId, int Page, int Remaining, string Cursor);
+internal sealed record HeartBatch(MusicSong[] Songs, bool HasMore = true, string Cursor = "");
+
+internal interface IHeartCatalog : IPlayableMusicCatalog
+{
+    Task<HeartBatch> GetHeartAsync(HeartRequest request, CancellationToken token);
+}
+
 internal interface IStreamingMusicCatalog : IPlayableMusicCatalog
 {
     Task<Uri> GetStreamAddressAsync(MusicSong song, CancellationToken token);
@@ -74,7 +86,7 @@ internal interface IStreamingMusicCatalog : IPlayableMusicCatalog
     }
 }
 
-internal sealed record MusicService(IMusicAccount Account, IMusicCatalog Catalog);
+internal sealed record MusicService(IMusicAccount? Account, IMusicCatalog Catalog);
 
 internal sealed class MusicServiceException : Exception
 {

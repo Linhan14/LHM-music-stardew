@@ -28,7 +28,6 @@ internal sealed partial class PlayerMenu
     private Rectangle cinematicShortcut;
     private Rectangle cinematicAction;
     private Rectangle cinematicEntrySetting;
-    private Rectangle cutsceneLyricsSetting;
     private Rectangle close;
     private Rectangle main;
     private Rectangle pageTitle;
@@ -36,11 +35,13 @@ internal sealed partial class PlayerMenu
     private bool stackedNavigation;
 
     private bool ShowSidebar => !choosingProvider && SignedIn;
+    private bool ShowPlaybackBar => CanStream || (IsFollowing && gardenMode);
     private Palette Theme => gardenMode ? GardenTheme : choosingProvider ? SignInTheme
         : config.Provider switch
         {
             MusicProvider.QqMusic => QqTheme,
-            MusicProvider.KuGouLite => SignInTheme,
+            MusicProvider.KuGouLite or MusicProvider.KuGouMusic or MusicProvider.Follow => SignInTheme,
+            MusicProvider.Local => QqTheme,
             _ => NetEaseTheme
         };
     private Color Accent => Theme.Accent;
@@ -53,7 +54,7 @@ internal sealed partial class PlayerMenu
     {
         int viewWidth = Game1.uiViewport.Width;
         int viewHeight = Game1.uiViewport.Height;
-        gardenMode = ShowSidebar && CanStream && !gardenUnavailable && viewWidth >= 600 && viewHeight >= 340;
+        gardenMode = ShowSidebar && (CanStream || IsFollowing) && !gardenUnavailable && viewWidth >= 600 && viewHeight >= 340;
         if (EnteringGarden)
         {
             if (gardenMode)
@@ -90,7 +91,7 @@ internal sealed partial class PlayerMenu
         Rectangle footer = gardenMode ? LayoutGarden() : LayoutStandard();
         LayoutLibrary();
         LayoutSettings();
-        if (CanStream)
+        if (ShowPlaybackBar)
             LayoutPlayback(footer);
         LayoutAccount();
         dragPosition = null;
@@ -192,8 +193,16 @@ internal sealed partial class PlayerMenu
 
         PlayerPage active = accountOpen ? PlayerPage.Home : page;
         DrawBrand(b, brand, T(ProviderLabel(config.Provider)), ProviderIcon(config.Provider), interactive: true, selected: accountOpen);
-        DrawNavigation(b, searchTab, T("playlists.search-tab"), MenuIcon.Search, active == PlayerPage.Search);
-        DrawNavigation(b, playlistTab, T("nav.playlists"), MenuIcon.Library, active == PlayerPage.Playlists);
+        if (IsFollowing)
+        {
+            DrawNavigation(b, searchTab, T("follow.now"), MenuIcon.Disc, active == PlayerPage.Home);
+            DrawNavigation(b, playlistTab, T("follow.stop"), MenuIcon.Close, false);
+        }
+        else
+        {
+            DrawNavigation(b, searchTab, T("playlists.search-tab"), MenuIcon.Search, active == PlayerPage.Search);
+            DrawNavigation(b, playlistTab, T("nav.playlists"), MenuIcon.Library, active == PlayerPage.Playlists);
+        }
         DrawNavigation(b, settingsTab, T("nav.settings"), MenuIcon.Settings, active == PlayerPage.Settings);
         DrawNavigation(b, switchPlatform, T("provider.switch"), MenuIcon.Switch, false);
     }
@@ -205,23 +214,31 @@ internal sealed partial class PlayerMenu
         if (selected)
             FillRounded(b, new Rectangle(bounds.X, bounds.Y + 8, 3, bounds.Height - 16), Accent, 2);
         Color color = selected ? AccentHover : MutedInk;
-        if (bounds.Width < 112 || (stackedNavigation && bounds.Width < 144 && icon != MenuIcon.Switch))
+        if (bounds.Width < 112 || (IsFollowing && bounds.Width < 150) ||
+            (stackedNavigation && bounds.Width < 144 && icon != MenuIcon.Switch))
         {
             bounds.Inflate(-5, 0);
-            DrawLabel(b, label, bounds, color, 0.91f, centered: true, shrinkToFit: true);
+            if (IsFollowing)
+                text.DrawSignLabel(b, label, bounds, color, 15);
+            else
+                DrawLabel(b, label, bounds, color, 0.91f, centered: true, shrinkToFit: true);
             return;
         }
         DrawMenuIcon(b, icon, new Point(bounds.X + 17, bounds.Center.Y), color);
-        DrawLabel(b, label, new Rectangle(bounds.X + 32, bounds.Y, bounds.Width - 36, bounds.Height), color, 0.91f);
+        DrawLabel(b, label, new Rectangle(bounds.X + 32, bounds.Y, bounds.Width - 36, bounds.Height), color, 0.91f,
+            shrinkToFit: IsFollowing);
     }
 
     private void DrawBrand(SpriteBatch b, Rectangle bounds, string label, MenuIcon icon, bool interactive = false, bool selected = false)
     {
         if (interactive && (selected || bounds.Contains(hover)))
             FillRounded(b, bounds, PlayingBackground, 8);
-        if (interactive && bounds.Width < 110)
+        if (interactive && bounds.Width < (IsFollowing ? 150 : 110))
         {
-            DrawLabel(b, label, bounds, AccentHover, .92f, centered: true, shrinkToFit: true);
+            if (IsLocal || IsFollowing)
+                text.DrawSignLabel(b, label, bounds, AccentHover, 15);
+            else
+                DrawLabel(b, label, bounds, AccentHover, .92f, centered: true, shrinkToFit: true);
             return;
         }
         int size = Math.Min(36, bounds.Width / 3);
@@ -230,7 +247,7 @@ internal sealed partial class PlayerMenu
         DrawMenuIcon(b, icon, mark.Center, AccentHover);
         if (interactive || bounds.Width >= 112)
             DrawLabel(b, label, new Rectangle(mark.Right + 8, bounds.Y, bounds.Right - mark.Right - 10, bounds.Height),
-                Ink, 1.03f, shrinkToFit: !interactive);
+                Ink, 1.03f, shrinkToFit: !interactive || IsFollowing);
     }
 
     private void DrawClose(SpriteBatch b)
@@ -272,18 +289,16 @@ internal sealed partial class PlayerMenu
         DrawLabel(b, hint, cinematicShortcut, MutedInk, 0.76f, shrinkToFit: true);
         DrawSettingAction(b, cinematicAction, T(cinematicActive ? "cinematic.exit" : "cinematic.enter"));
 
-        DrawCinematicSetting(b, cinematicEntrySetting, CinematicControl.EntryAnimation,
-            T("cinematic.entry-animation"), config.AnimateCinematicEntry);
-        DrawCinematicSetting(b, cutsceneLyricsSetting, CinematicControl.CutsceneLyrics,
-            T("cinematic.hide-cutscene-lyrics"), config.HideLyricsDuringCutscenes);
-        var note = new Rectangle(cutsceneLyricsSetting.X, cutsceneLyricsSetting.Bottom + 4, cutsceneLyricsSetting.Width, 24);
-        DrawLabel(b, T("cinematic.cutscene-lyrics-hint"), note, MutedInk, 0.76f, shrinkToFit: true);
+        DrawToggleRow(b, cinematicEntrySetting, T("cinematic.entry-animation"), config.AnimateCinematicEntry,
+            settingsGroup == SettingsGroup.Cinematic && cinematicFocus == CinematicControl.EntryAnimation);
     }
 
-    private void DrawCinematicSetting(SpriteBatch b, Rectangle setting, CinematicControl control, string title, bool enabled) =>
-        DrawToggleRow(b, setting, title, enabled, settingsGroup == SettingsGroup.Cinematic && cinematicFocus == control);
-
-    private static MenuIcon ProviderIcon(MusicProvider provider) => provider == MusicProvider.QqMusic ? MenuIcon.Wave : MenuIcon.Music;
+    private static MenuIcon ProviderIcon(MusicProvider provider) => provider switch
+    {
+        MusicProvider.QqMusic or MusicProvider.Follow => MenuIcon.Wave,
+        MusicProvider.Local => MenuIcon.Library,
+        _ => MenuIcon.Music
+    };
 
     private static void DrawMenuIcon(SpriteBatch b, MenuIcon icon, Point center, Color color)
     {

@@ -7,12 +7,14 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu
 {
-    private enum IdleControl { Enabled, Delay, Side }
+    private enum IdleControl { Enabled, PauseTime, Delay, Side }
+    private const int IdleControlCount = (int)IdleControl.Side + 1;
+    private const int IdleHintHeight = 24;
     private readonly Action<IdleSettings> saveIdle;
     private IdleControl idleFocus;
     private string? delayInput;
     private bool replaceDelay;
-    private Rectangle idleArea, idleToggle, idleDelayRow, delayMinus, delayValue, delayPlus;
+    private Rectangle idleArea, idleToggle, idlePauseTime, idleDelayRow, delayMinus, delayValue, delayPlus;
     private Rectangle playerLeft, playerRight;
     public bool EditingNumber => EditingColorValue || delayInput is not null;
 
@@ -21,7 +23,8 @@ internal sealed partial class PlayerMenu
         Rectangle rows = SettingsRows(idleArea);
         int end = rows.Right;
         idleToggle = new Rectangle(rows.X, rows.Top, rows.Width, SettingsRowHeight);
-        idleDelayRow = new Rectangle(rows.X, idleToggle.Y + SettingsRowStep + 24, rows.Width, SettingsRowHeight);
+        idlePauseTime = new Rectangle(rows.X, idleToggle.Y + SettingsRowStep + IdleHintHeight, rows.Width, SettingsRowHeight);
+        idleDelayRow = new Rectangle(rows.X, idlePauseTime.Y + SettingsRowStep + IdleHintHeight, rows.Width, SettingsRowHeight);
         int size = Math.Min(SettingsRowHeight, rows.Width / 7);
         delayPlus = new Rectangle(end - size, idleDelayRow.Top, size, SettingsRowHeight);
         int digits = Math.Min(76, rows.Width / 4);
@@ -58,6 +61,14 @@ internal sealed partial class PlayerMenu
         SetDelay(config.IdleDelaySeconds + delta);
     }
 
+    private void ToggleIdleSetting(IdleControl control)
+    {
+        idleFocus = control;
+        saveIdle(control == IdleControl.PauseTime
+            ? config.Idle with { PauseTime = !config.PauseGameTimeWhenIdle }
+            : config.Idle with { Enabled = !config.EnableIdleMode });
+    }
+
     private void ClickIdleSettings(int x, int y)
     {
         if (delayValue.Contains(x, y))
@@ -67,10 +78,9 @@ internal sealed partial class PlayerMenu
             return;
         }
         if (idleToggle.Contains(x, y))
-        {
-            idleFocus = IdleControl.Enabled;
-            saveIdle(config.Idle with { Enabled = !config.EnableIdleMode });
-        }
+            ToggleIdleSetting(IdleControl.Enabled);
+        else if (idlePauseTime.Contains(x, y))
+            ToggleIdleSetting(IdleControl.PauseTime);
         else if (delayMinus.Contains(x, y) || delayPlus.Contains(x, y))
             AdjustIdleDelay(delayMinus.Contains(x, y) ? -1 : 1);
         else if (playerLeft.Contains(x, y) || playerRight.Contains(x, y))
@@ -115,7 +125,8 @@ internal sealed partial class PlayerMenu
     {
         if (key is Keys.Up or Keys.Down)
         {
-            idleFocus = (IdleControl)(((int)idleFocus + (key == Keys.Up ? 2 : 1)) % 3);
+            int step = key == Keys.Up ? IdleControlCount - 1 : 1;
+            idleFocus = (IdleControl)(((int)idleFocus + step) % IdleControlCount);
             return true;
         }
         if (key is not (Keys.Left or Keys.Right or Keys.Enter or Keys.Space))
@@ -123,7 +134,8 @@ internal sealed partial class PlayerMenu
         switch (idleFocus)
         {
             case IdleControl.Enabled:
-                saveIdle(config.Idle with { Enabled = !config.EnableIdleMode });
+            case IdleControl.PauseTime:
+                ToggleIdleSetting(idleFocus);
                 break;
             case IdleControl.Delay:
                 if (key is Keys.Left or Keys.Right)
@@ -144,7 +156,12 @@ internal sealed partial class PlayerMenu
         bool focused = settingsGroup == SettingsGroup.Idle;
         DrawToggleRow(b, idleToggle, T("idle.auto"), config.EnableIdleMode, focused && idleFocus == IdleControl.Enabled);
         string hint = idleToggle.Width >= 560 ? T("idle.hint") + " " + T("idle.wake") : T("idle.hint");
-        DrawLabel(b, hint, new Rectangle(idleToggle.X, idleToggle.Bottom, idleToggle.Width, 24),
+        DrawLabel(b, hint, new Rectangle(idleToggle.X, idleToggle.Bottom, idleToggle.Width, IdleHintHeight),
+            MutedInk, 0.76f, shrinkToFit: true);
+        string pauseLabel = T(idlePauseTime.Width < 230 ? "idle.pause-time-short" : "idle.pause-time");
+        DrawToggleRow(b, idlePauseTime, pauseLabel, config.PauseGameTimeWhenIdle, focused && idleFocus == IdleControl.PauseTime);
+        string pauseHint = T(idlePauseTime.Width < 360 ? "idle.pause-hint-short" : "idle.pause-hint");
+        DrawLabel(b, pauseHint, new Rectangle(idlePauseTime.X, idlePauseTime.Bottom, idlePauseTime.Width, IdleHintHeight),
             MutedInk, 0.76f, shrinkToFit: true);
         var label = new Rectangle(idleDelayRow.X, idleDelayRow.Top, delayMinus.X - idleDelayRow.X - 8, SettingsRowHeight);
         DrawLabel(b, T("idle.delay"), label, focused && idleFocus == IdleControl.Delay ? AccentHover : Ink, 0.88f, shrinkToFit: true);

@@ -19,7 +19,7 @@ internal sealed class NeteaseWeb : IDisposable
         MaxResponseContentBufferSize = 12 * 1024 * 1024
     };
 
-    public Task<NeteaseResponse> GetAsync(string path, string cookie, CancellationToken token) =>
+    public Task<NeteaseResponse> GetAsync(string path, string? cookie, CancellationToken token) =>
         SendAsync(HttpMethod.Get, path, cookie, token);
 
     public Task<NeteaseResponse> PostAsync(string path, string? cookie, CancellationToken token,

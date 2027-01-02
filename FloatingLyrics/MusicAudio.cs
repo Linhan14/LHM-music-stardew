@@ -108,7 +108,7 @@ internal sealed class MusicAudioDownload : IDisposable
     {
         MusicProvider.NetEase => host.EndsWith(".music.126.net", StringComparison.OrdinalIgnoreCase),
         MusicProvider.QqMusic => host.EndsWith(".stream.qqmusic.qq.com", StringComparison.OrdinalIgnoreCase),
-        MusicProvider.KuGouLite => host.EndsWith(".kugou.com", StringComparison.OrdinalIgnoreCase),
+        MusicProvider.KuGouLite or MusicProvider.KuGouMusic => host.EndsWith(".kugou.com", StringComparison.OrdinalIgnoreCase),
         _ => false
     };
 

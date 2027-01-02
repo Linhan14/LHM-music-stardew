@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace FloatingLyrics;
 
-internal sealed class NeteaseCatalog : IStreamingMusicCatalog
+internal sealed class NeteaseCatalog : IStreamingMusicCatalog, IHeartCatalog
 {
     private const int PageSize = 100;
     private readonly NeteaseWeb web;
@@ -16,10 +16,65 @@ internal sealed class NeteaseCatalog : IStreamingMusicCatalog
 
     public MusicProvider Provider => MusicProvider.NetEase;
 
-    public async Task<MusicSong[]> SearchAsync(string query, CancellationToken token)
+    public async Task<HeartBatch> GetHeartAsync(HeartRequest request, CancellationToken token)
+    {
+        string cookie = account.RequireCookie();
+        // The cursor belongs to this heart queue. Refill from the playlist that
+        // actually worked, while playback keeps the original queue for exit.
+        long playlist = long.TryParse(request.Cursor, out long previous) && previous > 0 ? previous : request.PlaylistId;
+        if (playlist <= 0)
+            playlist = await GetLikedPlaylistIdAsync(cookie, token).ConfigureAwait(false);
+
+        try
+        {
+            return await RequestHeartAsync(request.Song.Id, playlist, cookie, token).ConfigureAwait(false);
+        }
+        catch (MusicServiceException error) when (error.Code == 400 && playlist == request.PlaylistId)
+        {
+            // NetEase rejects some playlist types even when their tracks are playable.
+            // Retry once with the account's liked list and the same seed song.
+            token.ThrowIfCancellationRequested();
+            long liked = await GetLikedPlaylistIdAsync(cookie, token).ConfigureAwait(false);
+            if (liked == playlist)
+                throw;
+            return await RequestHeartAsync(request.Song.Id, liked, cookie, token).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<long> GetLikedPlaylistIdAsync(string cookie, CancellationToken token)
+    {
+        MusicProfile profile = account.Profile ?? throw new MusicServiceException("online.login");
+        JsonElement library = await ReadAsync($"/api/user/playlist/?uid={profile.Id}&limit=30&offset=0", cookie, token)
+            .ConfigureAwait(false);
+        JsonElement liked = MusicJson.Array(library, "playlist").FirstOrDefault(item => MusicJson.Number(item, "specialType") == 5);
+        long id = MusicJson.Number(liked, "id");
+        return id > 0 ? id : throw new MusicServiceException("playback.heart-no-list");
+    }
+
+    private async Task<HeartBatch> RequestHeartAsync(long seed, long playlist, string cookie, CancellationToken token)
+    {
+        string songId = seed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string listId = playlist.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        NeteaseResponse response = await web.PostAsync("/api/playmode/intelligence/list", cookie, token,
+            ("songId", songId), ("playlistId", listId), ("startMusicId", songId), ("type", "fromPlayAll"), ("count", "10"))
+            .ConfigureAwait(false);
+        return new HeartBatch(ReadHeartSongs(response.RequireSuccess()), Cursor: listId);
+    }
+
+    internal static MusicSong[] ReadHeartSongs(JsonElement root)
+    {
+        if (MusicJson.Field(root, "data").ValueKind != JsonValueKind.Array)
+            throw new MusicServiceException("online.response");
+        return ReadSongs(root, "data", ReadPrivileges(root), heart: true).ToArray();
+    }
+
+    public Task<MusicSong[]> SearchAsync(string query, CancellationToken token) =>
+        SearchAsync(web, query, account.RequireCookie(), token);
+
+    internal static async Task<MusicSong[]> SearchAsync(NeteaseWeb web, string query, string? cookie, CancellationToken token)
     {
         string path = "/api/cloudsearch/pc?type=1&offset=0&limit=50&s=" + Uri.EscapeDataString(query);
-        JsonElement root = await ReadAsync(path, account.RequireCookie(), token).ConfigureAwait(false);
+        JsonElement root = (await web.GetAsync(path, cookie, token).ConfigureAwait(false)).RequireSuccess();
         JsonElement result = MusicJson.Field(root, "result");
         if (result.ValueKind != JsonValueKind.Object)
             throw new MusicServiceException("online.response");
@@ -131,10 +186,13 @@ internal sealed class NeteaseCatalog : IStreamingMusicCatalog
         return privileges;
     }
 
-    private static IEnumerable<MusicSong> ReadSongs(JsonElement root, string field, Dictionary<long, JsonElement> privileges)
+    private static IEnumerable<MusicSong> ReadSongs(JsonElement root, string field, Dictionary<long, JsonElement> privileges,
+        bool heart = false)
     {
-        foreach (JsonElement item in MusicJson.Array(root, field))
+        foreach (JsonElement entry in MusicJson.Array(root, field))
         {
+            JsonElement item = heart && MusicJson.Field(entry, "songInfo") is { ValueKind: JsonValueKind.Object } info
+                ? info : entry;
             long id = MusicJson.Number(item, "id");
             string title = MusicJson.Text(item, "name");
             if (id <= 0 || title.Length == 0)
@@ -144,6 +202,8 @@ internal sealed class NeteaseCatalog : IStreamingMusicCatalog
                 ? MusicJson.Array(item, "ar") : MusicJson.Array(item, "artists");
             string artist = string.Join(" / ", artists.Select(entry => MusicJson.Text(entry, "name")).Where(name => name.Length > 0));
             JsonElement privilege = privileges.GetValueOrDefault(id, MusicJson.Field(item, "privilege"));
+            if (heart && privilege.ValueKind != JsonValueKind.Object)
+                privilege = MusicJson.Field(entry, "privilege");
             bool available = MusicJson.Number(privilege, "st") >= 0 &&
                 (MusicJson.Field(privilege, "pl").ValueKind != JsonValueKind.Number || MusicJson.Number(privilege, "pl") > 0);
             long duration = MusicJson.Number(item, "dt");

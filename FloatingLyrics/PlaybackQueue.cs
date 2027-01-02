@@ -1,6 +1,6 @@
 namespace FloatingLyrics;
 
-internal enum PlaybackMode { ListLoop, Shuffle, RepeatOne }
+internal enum PlaybackMode { ListLoop, Shuffle, RepeatOne, Heart }
 
 internal sealed class PlaybackQueue
 {
@@ -21,13 +21,14 @@ internal sealed class PlaybackQueue
             Index = Math.Max(0, startIndex);
     }
 
-    public void CycleMode()
+    public void CycleMode(bool includeHeart = false)
     {
         int trackIndex = Index >= 0 && Mode == PlaybackMode.Shuffle ? shuffled[Index] : Index;
         Mode = Mode switch
         {
             PlaybackMode.ListLoop => PlaybackMode.Shuffle,
             PlaybackMode.Shuffle => PlaybackMode.RepeatOne,
+            PlaybackMode.RepeatOne when includeHeart => PlaybackMode.Heart,
             _ => PlaybackMode.ListLoop
         };
 
@@ -35,6 +36,17 @@ internal sealed class PlaybackQueue
             Shuffle(trackIndex);
         else
             Index = trackIndex;
+    }
+
+    public void ResumeAt(MusicSong? current)
+    {
+        // For a recommendation outside the source list, leave the cursor on
+        // the original song so that the following song will play next.
+        if (current is null)
+            return;
+        int index = Array.FindIndex(tracks, item => item.Id == current.Id && item.Mid == current.Mid);
+        if (index >= 0)
+            Index = index;
     }
 
     public MusicSong Select(int index)

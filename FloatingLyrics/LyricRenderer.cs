@@ -3,6 +3,7 @@ using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
 using StardewModdingAPI;
 using StardewValley;
+using StardewValley.Menus;
 
 namespace FloatingLyrics;
 
@@ -12,6 +13,8 @@ internal sealed class LyricRenderer : IDisposable
     private const int SideGap = 90;
     private const int HeightAboveFarmer = 92;
     private const int MaxWidth = 350;
+    private const float BottomLyricY = 0.825f;
+    private const int ToolbarClearance = 120;
     private const int MaxParticles = 16;
     private const float CinematicAspectRatio = 2.39f;
     private const int CinematicBarMinHeight = 80;
@@ -54,6 +57,20 @@ internal sealed class LyricRenderer : IDisposable
         if (viewport.Width < 160 || viewport.Height < 120)
             return;
 
+        if (style.PinLyricsToBottom)
+        {
+            // Reserve the bottom toolbar's space even when the game moves it to the top.
+            // World and UI zoom are independent. Only the reserved strip uses UI units.
+            float uiScale = viewport.Height / (float)Math.Max(1, Game1.uiViewport.Height);
+            float bottom = viewport.Height - Math.Min(viewport.Height / 2f, ToolbarClearance * uiScale);
+            float halfLine = Math.Min(bottom / 2, style.FontSize * 0.75f + TextMask.Padding);
+            float y = MathF.Round(Math.Min(viewport.Height * BottomLyricY, bottom - halfLine));
+            var center = new Vector2(viewport.Width / 2, y);
+            var available = new Vector2(viewport.Width - 2 * Margin, 2 * Math.Min(y, bottom - y));
+            DrawFixedLine(batch, transition, style, center, available, 1, opacity);
+            return;
+        }
+
         GameLocation location = Game1.currentLocation;
         Vector2 viewportOrigin = new(viewport.X, viewport.Y);
         foreach (LyricTransition.Dissolve tail in transition.Dissolving)
@@ -88,6 +105,55 @@ internal sealed class LyricRenderer : IDisposable
                 style, active.Scale, transition.SungFraction);
     }
 
+    private static int MenuContentTop(IClickableMenu menu)
+    {
+        if (menu is GameMenu { tabs.Count: > 0 } game)
+        {
+            int top = game.tabs[0].bounds.Top;
+            foreach (var tab in game.tabs)
+                top = Math.Min(top, tab.bounds.Top);
+            return top;
+        }
+
+        // A large chest can start above its menu frame. Use the first row of slots.
+        int GridTop(InventoryMenu? grid) => grid?.inventory is { Count: > 0 } slots
+            ? slots[0].bounds.Top : grid?.yPositionOnScreen ?? menu.yPositionOnScreen;
+        if (menu is ItemGrabMenu chest)
+        {
+            int top = GridTop(chest.ItemsToGrabMenu);
+            if (chest.chestColorPicker is { visible: true } picker)
+                top = Math.Min(top, picker.yPositionOnScreen);
+            return top;
+        }
+        return menu switch
+        {
+            StorageContainer storage => GridTop(storage.ItemsToGrabMenu),
+            ShopMenu { forSaleButtons.Count: > 0 } shop => shop.forSaleButtons[0].bounds.Top,
+            PurchaseAnimalsMenu { animalsToPurchase.Count: > 0 } shop => shop.animalsToPurchase[0].bounds.Top,
+            _ => menu.yPositionOnScreen
+        };
+    }
+
+    public void DrawMenuLyrics(SpriteBatch batch, IClickableMenu menu, LyricTransition transition, LyricStyle style)
+    {
+        if (transition.Active is not { } active || transition.Opacity <= 0)
+            return;
+
+        // Keep one position across menus unless their controls need the space.
+        var view = Game1.uiViewport;
+        if (view.Width <= 2 * Margin || view.Height < 28)
+            return;
+
+        int space = Math.Clamp(MenuContentTop(menu), 28, view.Height);
+        LyricVisual visual = GetVisual(batch.GraphicsDevice, active, style);
+        float lineHeight = visual.Size.Y - 2 * TextMask.Padding;
+        float scale = Math.Min(1, Math.Min((view.Width - 2 * Margin) / visual.Size.X, (space - 10) / lineHeight));
+        float halfHeight = lineHeight * scale / 2;
+        float y = Math.Clamp(view.Height * 0.1f, halfHeight + 6, space - halfHeight - 3);
+        var center = new Vector2(view.Width / 2, MathF.Round(y));
+        visual.Draw(batch, center, 0, transition.Opacity, style, scale, transition.SungFraction);
+    }
+
     public void DrawCinematic(SpriteBatch batch, LyricTransition transition, LyricStyle style, int screenHeight, float entryProgress)
     {
         Viewport view = batch.GraphicsDevice.Viewport;
@@ -113,31 +179,37 @@ internal sealed class LyricRenderer : IDisposable
         var center = new Vector2(view.Width / 2, view.Height - bottomInset);
         var available = new Vector2(Math.Max(1, view.Width - 2 * Margin * screenToTargetScale),
             Math.Max(1, 2 * (bottomInset - 4 * screenToTargetScale)));
+        DrawFixedLine(batch, transition, style, center, available, screenToTargetScale, 1);
+    }
+
+    private void DrawFixedLine(SpriteBatch batch, LyricTransition transition, LyricStyle style,
+        Vector2 center, Vector2 available, float maxScale, float opacity)
+    {
         IReadOnlyList<LyricTransition.Dissolve> tails = transition.Dissolving;
         for (int i = 0; i < tails.Count; i++)
         {
             LyricTransition.Dissolve tail = tails[i];
             bool drawText = transition.Active is null && i == tails.Count - 1;
-            DrawCinematicDissolve(tail, drawText);
+            DrawTail(tail, drawText);
         }
         if (transition.CinematicDissolve is { } earlyDissolve)
-            DrawCinematicDissolve(earlyDissolve, drawText: true);
+            DrawTail(earlyDissolve, drawText: true);
         else if (transition.Active is { } appearance && transition.Opacity > 0)
         {
             LyricVisual visual = GetVisual(batch.GraphicsDevice, appearance, style);
-            visual.Draw(batch, center, 0, transition.Opacity, style, FitCinematicText(visual), transition.SungFraction);
+            visual.Draw(batch, center, 0, transition.Opacity * opacity, style, Fit(visual), transition.SungFraction);
         }
 
-        void DrawCinematicDissolve(LyricTransition.Dissolve tail, bool drawText)
+        void DrawTail(LyricTransition.Dissolve tail, bool drawText)
         {
             LyricVisual visual = GetVisual(batch.GraphicsDevice, tail.Appearance, style);
-            visual.DrawDissolve(this, batch, center, 0, FitCinematicText(visual),
-                tail.Appearance.Cue.OnLeft ? -21 : 21, tail.ParticleSeason, tail.AgeMs, tail.Opacity, style,
+            visual.DrawDissolve(this, batch, center, 0, Fit(visual),
+                tail.Appearance.Cue.OnLeft ? -21 : 21, tail.ParticleSeason, tail.AgeMs, tail.Opacity * opacity, style,
                 effectScale: 1, drawText: drawText);
         }
 
-        float FitCinematicText(LyricVisual visual) =>
-            Math.Min(screenToTargetScale, Math.Min(available.X / visual.Size.X, available.Y / visual.Size.Y));
+        float Fit(LyricVisual visual) =>
+            Math.Min(maxScale, Math.Min(available.X / visual.Size.X, available.Y / visual.Size.Y));
     }
 
     private LyricVisual GetVisual(GraphicsDevice device, LyricAppearance appearance, LyricStyle style)

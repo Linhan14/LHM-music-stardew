@@ -1,6 +1,7 @@
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
+using StardewValley;
 
 namespace FloatingLyrics;
 
@@ -8,6 +9,15 @@ internal sealed partial class PlayerMenu
 {
     private readonly IReadOnlyDictionary<MusicProvider, MusicService> services;
     private static readonly MusicProvider[] ProviderOrder = { MusicProvider.NetEase, MusicProvider.QqMusic, MusicProvider.KuGouLite };
+    private static readonly MusicProvider[] SecondPageProviders = { MusicProvider.Local, MusicProvider.Follow, MusicProvider.KuGouMusic };
+    private MusicProvider[] VisibleProviders => secondPage ? SecondPageProviders : ProviderOrder;
+    private bool secondPage;
+    private const float SlideSeconds = .68f;
+    private float slide;
+    private float SlideTarget => secondPage ? 1 : 0;
+    private bool Sliding => slide != SlideTarget;
+    private Rectangle pageChoice, localChoice, kuGouMusicChoice, followChoice;
+    private float pageLift, localLift, kuGouMusicLift, followLift;
     private readonly Action<MusicProvider> saveProvider;
     private bool choosingProvider;
     private MusicProvider providerFocus;
@@ -46,11 +56,27 @@ internal sealed partial class PlayerMenu
     private Rectangle qqChoice;
     private Rectangle kuGouChoice;
 
+    // The same board follows the player from the tree through sign-in to the garden.
+    private (Rectangle Board, string Track, float Lift, int Bob) ProviderSign(MusicProvider provider) => provider switch
+    {
+        MusicProvider.NetEase => (netEaseChoice, "netease", netEaseLift, 0),
+        MusicProvider.QqMusic => (qqChoice, "qq", qqLift, 1),
+        MusicProvider.KuGouLite => (kuGouChoice, "kugou", kuGouLift, 2),
+        MusicProvider.Local => (localChoice, "local", localLift, 0),
+        MusicProvider.Follow => (followChoice, "follow", followLift, 1),
+        MusicProvider.KuGouMusic => (kuGouMusicChoice, "kugou-music", kuGouMusicLift, 2),
+        _ => throw new ArgumentOutOfRangeException(nameof(provider))
+    };
+
     private MusicService ActiveService => services[config.Provider];
-    private IMusicAccount account => ActiveService.Account;
+    private IMusicAccount account => ActiveService.Account ?? throw new InvalidOperationException("Local playlists have no account.");
     private IMusicCatalog catalog => ActiveService.Catalog;
-    private bool CanStream => config.Provider != MusicProvider.None && catalog is IPlayableMusicCatalog;
-    private bool SignedIn => config.Provider != MusicProvider.None && account.Profile is not null;
+    private bool IsFollowing => config.Provider == MusicProvider.Follow;
+    private bool CanStream => !IsFollowing && config.Provider != MusicProvider.None && catalog is IPlayableMusicCatalog;
+    private bool IsLocal => config.Provider == MusicProvider.Local;
+    private LocalMusicCatalog LocalLibrary => (LocalMusicCatalog)catalog;
+    private bool SignedIn => IsFollowing || config.Provider != MusicProvider.None &&
+        (IsLocal ? !accountOpen && LocalLibrary.HasPlaylists : account.Profile is not null);
 
     private void OpenProviderPicker()
     {
@@ -70,9 +96,11 @@ internal sealed partial class PlayerMenu
         {
             providerTime = providerSeen || artUnavailable ? SignEnd : 0;
             mapleTurn = mapleVelocity = 0;
-            netEaseLift = qqLift = kuGouLift = 0;
+            netEaseLift = qqLift = kuGouLift = localLift = kuGouMusicLift = followLift = pageLift = 0;
         }
         providerSeen = true;
+        secondPage = SecondPageProviders.Contains(config.Provider);
+        slide = SlideTarget;
         providerFocus = config.Provider == MusicProvider.None ? ProviderOrder[0] : config.Provider;
         showProviderFocus = false;
         Layout();
@@ -94,11 +122,17 @@ internal sealed partial class PlayerMenu
         if (choice != config.Provider)
         {
             saveProvider(choice);
-            ClearAccountLibrary();
+            if (IsFollowing)
+            {
+                playback.SelectFollow();
+                ResetLibrary();
+            }
+            else
+                ClearAccountLibrary();
         }
 
         SelectPage(PlayerPage.Home);
-        if (!SignedIn)
+        if (IsLocal || !SignedIn)
             OpenAccountPanel(fromMaple: true);
         else
         {
@@ -119,19 +153,44 @@ internal sealed partial class PlayerMenu
             providerTime = SignEnd;
             return;
         }
-        MusicProvider choice = ProviderAt(new Point(x, y));
-        if (choice != MusicProvider.None)
-            ChooseProvider(choice);
+        if (Sliding)
+        {
+            slide = SlideTarget;
+            return;
+        }
+        if (ProviderAt(new Point(x, y)) is { } choice)
+            ActivateSign(choice);
     }
 
-    private MusicProvider ProviderAt(Point p)
+    // None is the page-turn sign. A null hit is empty space.
+    private MusicProvider? ProviderAt(Point p)
     {
+        if (Sliding || ReturningToMaple)
+            return null;
         // Undo the displayed tilt for both hover and clicks, including mid-turn.
         Vector2 local = Vector2.Transform(new Vector2(p.X, p.Y), MapleRotation(-mapleTurn));
         var point = new Point((int)MathF.Round(local.X), (int)MathF.Round(local.Y));
-        return SignHit(netEaseChoice, point) ? MusicProvider.NetEase :
-            SignHit(qqChoice, point) ? MusicProvider.QqMusic :
-            SignHit(kuGouChoice, point) ? MusicProvider.KuGouLite : MusicProvider.None;
+        if (SignHit(pageChoice, point))
+            return MusicProvider.None;
+        foreach (MusicProvider provider in VisibleProviders)
+        {
+            if (SignHit(ProviderSign(provider).Board, point))
+                return provider;
+        }
+        return null;
+    }
+
+    private void ActivateSign(MusicProvider choice)
+    {
+        if (choice != MusicProvider.None)
+        {
+            ChooseProvider(choice);
+            return;
+        }
+        secondPage = !secondPage;
+        providerFocus = VisibleProviders[0];
+        if (artUnavailable)
+            slide = SlideTarget;
     }
 
     private bool SignHit(Rectangle board, Point p)
@@ -150,7 +209,12 @@ internal sealed partial class PlayerMenu
                 scanTime = 0;
             return;
         }
-        if (key is Keys.Up or Keys.Down or Keys.Left or Keys.Right or Keys.Tab)
+        if (Sliding && key is Keys.Enter or Keys.Space)
+        {
+            slide = SlideTarget;
+            return;
+        }
+        if (key is Keys.Up or Keys.Down or Keys.Left or Keys.Right or Keys.Tab or Keys.PageDown or Keys.PageUp)
             providerTime = Math.Max(providerTime, SignEnd);
         if (providerTime < SignEnd && key is Keys.Enter or Keys.Space)
         {
@@ -162,11 +226,19 @@ internal sealed partial class PlayerMenu
         {
             case Keys.Up or Keys.Left or Keys.Down or Keys.Right or Keys.Tab:
                 int step = key is Keys.Left or Keys.Up ? -1 : 1;
-                int index = Array.IndexOf(ProviderOrder, providerFocus);
-                providerFocus = ProviderOrder[(index + step + ProviderOrder.Length) % ProviderOrder.Length];
+                MusicProvider[] choices = VisibleProviders;
+                int index = providerFocus == MusicProvider.None ? choices.Length : Array.IndexOf(choices, providerFocus);
+                int next = (index + step + choices.Length + 1) % (choices.Length + 1);
+                providerFocus = next == choices.Length ? MusicProvider.None : choices[next];
                 showProviderFocus = true;
                 break;
-            case Keys.Enter: ChooseProvider(providerFocus); break;
+            case Keys.PageDown when !secondPage:
+            case Keys.PageUp when secondPage:
+                showProviderFocus = true;
+                ActivateSign(MusicProvider.None);
+                break;
+            case Keys.Enter: ActivateSign(providerFocus); break;
+            case Keys.Escape when secondPage: ActivateSign(MusicProvider.None); break;
             case Keys.Escape: CloseProviderPicker(); break;
         }
     }
@@ -177,13 +249,19 @@ internal sealed partial class PlayerMenu
         if (ReturningToMaple)
             scanTime = Math.Max(0, scanTime - dt);
         providerTime += dt;
+        float step = (float)dt / SlideSeconds;
+        slide = secondPage ? Math.Min(1, slide + step) : Math.Max(0, slide - step);
         AdvanceMapleTurn((float)dt);
         float blend = 1f - MathF.Exp(-18 * (float)dt);
-        MusicProvider focus = providerTime < SignEnd ? MusicProvider.None :
+        MusicProvider? focus = providerTime < SignEnd || Sliding ? null :
             showProviderFocus ? providerFocus : ProviderAt(hover);
         netEaseLift += ((focus == MusicProvider.NetEase ? 1f : 0f) - netEaseLift) * blend;
         qqLift += ((focus == MusicProvider.QqMusic ? 1f : 0f) - qqLift) * blend;
         kuGouLift += ((focus == MusicProvider.KuGouLite ? 1f : 0f) - kuGouLift) * blend;
+        localLift += ((focus == MusicProvider.Local ? 1f : 0f) - localLift) * blend;
+        kuGouMusicLift += ((focus == MusicProvider.KuGouMusic ? 1f : 0f) - kuGouMusicLift) * blend;
+        followLift += ((focus == MusicProvider.Follow ? 1f : 0f) - followLift) * blend;
+        pageLift += ((focus == MusicProvider.None ? 1f : 0f) - pageLift) * blend;
     }
 
     private void ReleaseProviderScene()
@@ -204,19 +282,22 @@ internal sealed partial class PlayerMenu
         int treeWidth = (int)Math.Round(treeHeight * (1000d / 450));
         int boardWidth = Math.Max(104, (int)Math.Round(treeWidth * .136));
         int boardHeight = (int)Math.Round(boardWidth * .28);
+        int pageWidth = Math.Max(92, boardWidth * 3 / 4);
+        int pageHeight = Math.Max(28, boardHeight * 4 / 5);
+        int pageGap = Math.Max(52, boardHeight + 15);
+        int available = Game1.uiViewport.Height - 22 - pageGap;
 
         // Nest the upper sign between the lower two. In tight windows the lower
         // row can sit below the roots instead of obscuring the base of the tree.
         bool narrow = panel.Width < 440 || panel.Height < 316;
-        if (narrow)
-        {
-            treeHeight = Math.Min(treeHeight, Math.Max(1, panel.Height - boardHeight - 6));
-            treeWidth = (int)Math.Round(treeHeight * (1000d / 450));
-        }
+        treeHeight = Math.Min(treeHeight, Math.Max(1, Math.Min(
+            (int)((available - boardHeight) / (narrow ? .99 : .85)), (int)((available - boardHeight - rowGap) / .735))));
+        treeWidth = (int)Math.Round(treeHeight * (1000d / 450));
         int upper = (int)Math.Round(treeHeight * (boardWidth > treeWidth * .15 ? .735 : .714));
         int lowerLeft = Math.Max(upper + rowGap, (int)(treeHeight * (narrow ? .99 : .85)));
         int lowerRight = Math.Max(upper + rowGap, (int)(treeHeight * (narrow ? .99 : .844)));
         int y = panel.Center.Y - Math.Max(treeHeight, lowerLeft + boardHeight) / 2;
+        y = Math.Min(y, Game1.uiViewport.Height - 12 - lowerLeft - boardHeight - pageGap);
         int spread = Math.Max((int)Math.Round(treeWidth * .098), boardWidth / 2 + 9);
         int offset = (int)Math.Round(treeWidth * .176);
         int middle = Math.Min(panel.Center.X + treeWidth * 15 / 100, panel.Right - 6 - boardWidth / 2 - spread);
@@ -225,6 +306,11 @@ internal sealed partial class PlayerMenu
         netEaseChoice = Place(middle - spread, lowerLeft);
         qqChoice = Place(middle, upper);
         kuGouChoice = Place(middle + spread, lowerRight);
+        localChoice = netEaseChoice;
+        followChoice = qqChoice;
+        kuGouMusicChoice = kuGouChoice;
+        pageChoice = new Rectangle(middle - pageWidth / 2, y + lowerLeft + (boardHeight - pageHeight) / 2 + pageGap,
+            pageWidth, pageHeight);
     }
 
     private void DrawProviderContent(SpriteBatch b)
@@ -253,16 +339,22 @@ internal sealed partial class PlayerMenu
                 Fill(b, ScanRect(348, 14, 304, 406), new Color(243, 194, 133));
                 return;
             }
-            DrawButton(b, netEaseChoice, T("provider.netease-login"), true, providerFocus == MusicProvider.NetEase);
-            DrawButton(b, qqChoice, T("provider.qq-login"), true, providerFocus == MusicProvider.QqMusic);
-            DrawButton(b, kuGouChoice, T("provider.kugou-login"), true, providerFocus == MusicProvider.KuGouLite);
+            foreach (MusicProvider provider in VisibleProviders)
+            {
+                var sign = ProviderSign(provider);
+                DrawButton(b, sign.Board, T(SignLabel(sign.Track, false)), true, providerFocus == provider);
+            }
+            DrawButton(b, pageChoice, T(secondPage ? "provider.previous" : "provider.next"), true, providerFocus == MusicProvider.None);
         }
     }
 
-    private static string ProviderLabel(MusicProvider provider) => provider switch
+    internal static string ProviderLabel(MusicProvider provider) => provider switch
     {
         MusicProvider.QqMusic => "provider.qq",
         MusicProvider.KuGouLite => "provider.kugou",
+        MusicProvider.KuGouMusic => "provider.kugou-music",
+        MusicProvider.Follow => "provider.follow",
+        MusicProvider.Local => "provider.local",
         _ => "provider.netease"
     };
 }

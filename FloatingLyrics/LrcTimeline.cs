@@ -7,7 +7,7 @@ internal readonly record struct LyricCue(long StartMs, string Text, bool OnLeft,
     SpicaMark[]? Marks = null);
 internal readonly record struct LyricLayout(int Width, int FontSize, bool PreferJapanese);
 
-internal sealed class LrcTimeline
+internal sealed partial class LrcTimeline
 {
     private static readonly Regex Timestamp = new(
         @"\G\[(?<minutes>[0-9]{1,8}):(?<seconds>[0-5][0-9])(?:[.:](?<fraction>[0-9]{1,3}))?\]",

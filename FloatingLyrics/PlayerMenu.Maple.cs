@@ -87,17 +87,53 @@ internal sealed partial class PlayerMenu
 
     private void DrawMapleScene(SpriteBatch b, MapleArt art)
     {
-        DrawMapleTree(b, art, mapleTurn, 1);
         double time = providerTime;
-        if (time >= SignStart)
+        float progress = (float)Math.Clamp((time - SignStart) / (SignEnd - SignStart), 0, 1);
+        float idle = (float)Math.Max(0, time - SignEnd);
+        float t = MathHelper.SmoothStep(0, 1, slide);
+        // Move the first row behind the trunk in its original spacing. Fade each
+        // board separately at the trunk so none reappear on the left of the tree.
+        if (Sliding)
+            Platforms();
+        DrawMapleTree(b, art, mapleTurn, 1);
+        if (time < SignStart)
+            return;
+        if (slide == 0)
+            Platforms();
+        if (slide > 0)
         {
-            float progress = (float)Math.Clamp((time - SignStart) / (SignEnd - SignStart), 0, 1);
-            float idle = (float)Math.Max(0, time - SignEnd);
-            // The upper sign is behind both lower signs during the upward assembly.
-            DrawWoodSign(b, art, qqChoice, "qq", qqLift, progress, FloatOffset(idle, 1));
-            DrawWoodSign(b, art, netEaseChoice, "netease", netEaseLift, progress, FloatOffset(idle, 0));
-            DrawWoodSign(b, art, kuGouChoice, "kugou", kuGouLift, progress, FloatOffset(idle, 2));
+            int offset = (int)MathF.Round((1 - t) * (kuGouChoice.Right - localChoice.X + localChoice.Width));
+            float alpha = MathHelper.SmoothStep(0, 1, t / .52f);
+            foreach (MusicProvider provider in SecondPageProviders)
+            {
+                var (board, track, lift, index) = ProviderSign(provider);
+                board.X += offset;
+                DrawWoodSign(b, art, board, track, lift, progress, FloatOffset(idle, index), alpha: alpha);
+            }
         }
+        DrawPageSign(b, art, progress, idle, 1);
+
+        void Platforms()
+        {
+            float trunk = MaplePoint(.41f, .88f).X;
+            int offset = (int)MathF.Round(t * (kuGouChoice.Center.X - trunk + kuGouChoice.Width / 2));
+            foreach (MusicProvider provider in ProviderOrder)
+            {
+                var (board, track, lift, index) = ProviderSign(provider);
+                float fadeWidth = Math.Clamp(board.Center.X - trunk, 1, board.Width * .72f);
+                board.X -= offset;
+                float alpha = MathHelper.SmoothStep(0, 1, (board.Center.X - trunk) / fadeWidth);
+                if (alpha > 0)
+                    DrawWoodSign(b, art, board, track, lift, progress, FloatOffset(idle, index), alpha: alpha);
+            }
+        }
+    }
+
+    private void DrawPageSign(SpriteBatch b, MapleArt art, float progress, float idle, float opacity)
+    {
+        float turn = MathHelper.SmoothStep(0, 1, (slide - .30f) / .40f);
+        DrawWoodSign(b, art, pageChoice, slide < .5f ? "next" : "previous", pageLift,
+            progress, FloatOffset(idle, 2), alpha: opacity * Math.Abs(1 - 2 * turn));
     }
 
     private Vector2 MaplePoint(float x, float y) =>
@@ -112,8 +148,19 @@ internal sealed partial class PlayerMenu
     private void DrawWoodSign(SpriteBatch b, MapleArt art, Rectangle board, string track, float lift, float progress, float bob,
         float docking = 0, float alpha = 1)
     {
+        bool custom = track is "local" or "follow" or "next" or "previous";
+        if (custom)
+        {
+            float arrive = MathHelper.SmoothStep(0, 1, (progress - .58f) / .42f);
+            if (arrive <= 0 || alpha <= 0)
+                return;
+            board.Y += (int)MathF.Round((1 - arrive) * board.Height);
+            alpha *= arrive;
+            progress = 1;
+        }
         int frame = (int)(MapleArt.BoardLastFrame * progress);
-        Texture2D texture = art.Board(b.GraphicsDevice, track, frame);
+        string artwork = track == "kugou-music" ? "kugou" : track;
+        Texture2D texture = art.Board(b.GraphicsDevice, custom ? "plank" : artwork, frame);
         int w = board.Width;
         int y = board.Center.Y + (int)MathF.Round(MathHelper.Lerp(bob, -SignLift, lift) * MapleScale * (1 - docking));
 
@@ -126,24 +173,24 @@ internal sealed partial class PlayerMenu
         var shadow = center + new Vector2(0, MathF.Round((3 + 2 * lift) * MapleScale));
         b.Draw(texture, shadow, source, new Color(65, 32, 14) * (.20f * progress * alpha), 0, origin, scale, SpriteEffects.None, 0);
         b.Draw(texture, center, source, Color.White * alpha, 0, origin, scale, SpriteEffects.None, 0);
+        if (custom)
+            DrawSignEmblem(b, new Point(board.Center.X - w / 3, y), (int)(board.Height * .56f), track, alpha);
 
         if (progress <= .79f)
             return;
 
-        float opacity = alpha * MathHelper.SmoothStep(0, 1, (progress - .79f) / .21f);
-        int labelRise = (int)MathF.Round((1 - opacity) * board.Height * .52f);
+        float reveal = MathHelper.SmoothStep(0, 1, (progress - .79f) / .21f);
+        float opacity = alpha * reveal;
+        int labelRise = (int)MathF.Round((1 - reveal) * board.Height * .52f);
         var area = new Rectangle(board.X + w * 27 / 100, y - board.Height / 2 + labelRise, w * 62 / 100, board.Height);
-        string label = T(docking > .7f ? ProviderLabel(config.Provider) : track switch
-        {
-            "kugou" => lift > .5f ? "provider.kugou-scan" : "provider.kugou-login",
-            "qq" => lift > .5f ? "provider.qq-scan" : "provider.qq-login",
-            _ => lift > .5f ? "provider.netease-scan" : "provider.netease-login"
-        });
+        string label = T(docking > .7f ? ProviderLabel(config.Provider) : SignLabel(track, lift > .5f));
         int size = Math.Max((int)MathF.Round(w * .117f), 12);
         Color accent = track switch
         {
+            "local" => GardenTheme.Strong,
+            "follow" => SignInTheme.Strong,
             "qq" => new Color(14, 100, 66),
-            "kugou" => new Color(20, 78, 139),
+            "kugou" or "kugou-music" => new Color(20, 78, 139),
             _ => new Color(164, 36, 29)
         };
         Color ink = Color.Lerp(new Color(76, 36, 16), accent, lift);
@@ -151,6 +198,63 @@ internal sealed partial class PlayerMenu
         text.DrawSignLabel(b, label, area, new Color(255, 242, 186) * opacity, size);
         area.Offset(0, -1);
         text.DrawSignLabel(b, label, area, ink * opacity, size);
+    }
+
+    private static string SignLabel(string track, bool raised) => track switch
+    {
+        "next" => "provider.next",
+        "previous" => "provider.previous",
+        "local" => "provider.local",
+        "follow" => "provider.follow",
+        "kugou" => raised ? "provider.kugou-scan" : "provider.kugou-login",
+        "kugou-music" => raised ? "provider.kugou-music-scan" : "provider.kugou-music-login",
+        "qq" => raised ? "provider.qq-scan" : "provider.qq-login",
+        _ => raised ? "provider.netease-scan" : "provider.netease-login"
+    };
+
+    private static void DrawSignEmblem(SpriteBatch b, Point center, int size, string track, float alpha)
+    {
+        int Pixel(int n) => (int)MathF.Round((n - 6) * size / 12f);
+        void Block(int x, int y, int w, int h, Color color) =>
+            Fill(b, new Rectangle(center.X + Pixel(x), center.Y + Pixel(y),
+                Pixel(x + w) - Pixel(x), Pixel(y + h) - Pixel(y)), color * alpha);
+        if (track == "follow")
+        {
+            // A pair of block headphones around a play indicator.
+            Block(3, 0, 6, 2, SignInTheme.Strong);
+            Block(1, 2, 3, 2, SignInTheme.Strong);
+            Block(8, 2, 3, 2, SignInTheme.Strong);
+            Block(0, 4, 2, 5, SignInTheme.Strong);
+            Block(10, 4, 2, 5, SignInTheme.Strong);
+            Block(0, 7, 3, 4, SignInTheme.Accent);
+            Block(9, 7, 3, 4, SignInTheme.Accent);
+            Block(5, 5, 1, 5, SignInTheme.Strong);
+            Block(6, 6, 1, 3, SignInTheme.Strong);
+            Block(7, 7, 1, 1, SignInTheme.Strong);
+            return;
+        }
+        if (track == "local")
+        {
+            Block(0, 2, 5, 3, GardenTheme.Strong);
+            Block(0, 3, 12, 8, GardenTheme.Strong);
+            Block(1, 4, 10, 2, Cream);
+            Block(0, 5, 12, 5, new Color(42, 142, 115));
+            Block(0, 5, 12, 1, new Color(94, 182, 125));
+            Block(5, 4, 2, 5, GardenTheme.Strong);
+            Block(6, 4, 3, 2, GardenTheme.Strong);
+            Block(3, 7, 4, 2, GardenTheme.Strong);
+            Block(5, 4, 1, 4, Cream);
+            Block(6, 4, 2, 1, Cream);
+            Block(3, 7, 3, 2, Cream);
+            return;
+        }
+        bool back = track == "previous";
+        for (int i = 0; i < 5; i++)
+        {
+            int x = back ? 6 - i : 3 + i;
+            Block(x, 1 + i, 3, 2, ScanInk);
+            Block(x, 9 - i, 3, 2, ScanInk);
+        }
     }
 
     private void DrawFallingLeaves(SpriteBatch b, MapleArt art, float seconds, float opacity)

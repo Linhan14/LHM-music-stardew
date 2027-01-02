@@ -2,7 +2,7 @@
   "Name": "LHM Music",
   "Author": "LHM",
   "Version": "%ProjectVersion%",
-  "Description": "Stream music from NetEase Music, QQ Music or KuGou Lite with synchronized floating, cinematic and idle lyrics.",
+  "Description": "Follow a Windows media player, play local music or stream from NetEase Music, QQ Music, KuGou Music or KuGou Lite with synchronized lyrics.",
   "UniqueID": "LHM.FloatingLyrics",
   "EntryDll": "FloatingLyrics.dll",
   "MinimumApiVersion": "4.0.0",

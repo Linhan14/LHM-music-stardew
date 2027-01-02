@@ -1,12 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net6.0-windows</TargetFramework>
+    <TargetFramework>net6.0-windows10.0.17763.0</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>1.4.0</Version>
+    <Version>1.5.0</Version>
     <EnableHarmony>true</EnableHarmony>
     <EnableModDeploy>false</EnableModDeploy>
     <BundleExtraAssemblies>System, ThirdParty</BundleExtraAssemblies>
@@ -41,6 +41,7 @@
     <EmbeddedResource Include="Art\ProviderMaple.zip" LogicalName="FloatingLyrics.ProviderMaple.zip" />
     <EmbeddedResource Include="Art\MapleScan.zip" LogicalName="FloatingLyrics.MapleScan.zip" />
     <EmbeddedResource Include="Art\PlayerGarden.zip" LogicalName="FloatingLyrics.PlayerGarden.zip" />
+    <EmbeddedResource Include="Art\Together.zip" LogicalName="FloatingLyrics.Together.zip" />
     <None Update="licenses\*.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

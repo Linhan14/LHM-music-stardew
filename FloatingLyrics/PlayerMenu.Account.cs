@@ -20,7 +20,7 @@ internal sealed partial class PlayerMenu
     private Texture2D? qrTexture;
     private string? qrAddress;
     private byte[]? qrImage;
-    private bool IsKuGou => config.Provider == MusicProvider.KuGouLite;
+    private bool IsKuGou => config.Provider is MusicProvider.KuGouLite or MusicProvider.KuGouMusic;
 
     private void ToggleAccountPanel()
     {
@@ -47,7 +47,12 @@ internal sealed partial class PlayerMenu
             scanTime = fromMaple ? 0 : ScanSeconds;
         accountOpen = true;
         accountError = null;
-        if (account.Profile is null)
+        if (IsLocal)
+        {
+            localFromPlayer = !fromMaple && LocalLibrary.HasPlaylists;
+            localFocus = 0;
+        }
+        else if (account.Profile is null)
             StartAccountRequest(account.HasSession ? AccountMethod.Restore : AccountMethod.Qr);
         Layout();
     }
@@ -55,14 +60,15 @@ internal sealed partial class PlayerMenu
     private void CloseAccountPanel()
     {
         accountOpen = false;
+        CancelLocalImport();
         CancelAccountRequest();
         ReleaseQr();
     }
 
     private bool WebsitePending => accountRequest?.Method == AccountMethod.Website;
-    private bool ShowAlternateAction => !SignedIn && !WebsitePending && accountRequest?.Method != AccountMethod.Restore &&
+    private bool ShowAlternateAction => IsLocal || !SignedIn && !WebsitePending && accountRequest?.Method != AccountMethod.Restore &&
         (config.Provider == MusicProvider.NetEase || (IsKuGou && account.HasSession && accountError is not null));
-    private bool CanUseAccountAction => WebsitePending || accountRequest is null || accountRequest.Prompt.HasQr;
+    private bool CanUseAccountAction => IsLocal ? localImport is null : WebsitePending || accountRequest is null || accountRequest.Prompt.HasQr;
 
     private void ClickAccount(int x, int y)
     {
@@ -71,11 +77,24 @@ internal sealed partial class PlayerMenu
             LayoutScanActions();
             if (signInSwitch.Contains(x, y))
             {
-                OpenProviderPicker();
+                if (IsLocal)
+                    BackFromLocal();
+                else
+                    OpenProviderPicker();
                 return;
             }
         }
 
+        if (IsLocal)
+        {
+            if (accountAction.Contains(x, y))
+                PickLocalFiles(folder: true);
+            else if (alternateAction.Contains(x, y))
+                PickLocalFiles(folder: false);
+            else if (CanContinueLocal && LocalContinue.Contains(x, y))
+                FinishLocalImport();
+            return;
+        }
         if (accountAction.Contains(x, y))
             UseAccountAction();
         else if (ShowAlternateAction && alternateAction.Contains(x, y))
@@ -84,7 +103,7 @@ internal sealed partial class PlayerMenu
 
     private void UseAccountAction()
     {
-        if (!CanUseAccountAction)
+        if (IsLocal || !CanUseAccountAction)
             return;
 
         if (WebsitePending)
@@ -145,6 +164,11 @@ internal sealed partial class PlayerMenu
 
     private void UpdateAccount()
     {
+        if (IsLocal)
+        {
+            UpdateLocalImport();
+            return;
+        }
         if (accountRequest is not { Task.IsCompletedSuccessfully: true } lookup)
             return;
 
@@ -169,6 +193,11 @@ internal sealed partial class PlayerMenu
             sessionNotice = account.Accept(login) ? null : "account.save-failed";
         else
             account.SetProfile(profile);
+        EnterPlayer(fromScan);
+    }
+
+    private void EnterPlayer(bool fromScan)
+    {
         if (page == PlayerPage.Settings)
         {
             browsePage = PlayerPage.Home;
@@ -197,6 +226,11 @@ internal sealed partial class PlayerMenu
     private void ClearAccountLibrary()
     {
         playback.SelectCatalog(ActiveService.Catalog);
+        ResetLibrary();
+    }
+
+    private void ResetLibrary()
+    {
         queueOpen = false;
         CancelRequest();
         searchResult = null;
@@ -239,6 +273,7 @@ internal sealed partial class PlayerMenu
         {
             MusicProvider.QqMusic => "qq.title",
             MusicProvider.KuGouLite => "kugou.title",
+            MusicProvider.KuGouMusic => "kugou-music.title",
             _ => "account.title"
         };
         DrawLabel(b, T(title), accountTitle, Ink, 1.18f);

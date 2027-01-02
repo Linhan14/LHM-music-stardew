@@ -7,12 +7,22 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu
 {
-    private static readonly string[] ParticleLabels = { "particles.default", "particles.spring", "particles.summer", "particles.fall", "particles.winter" };
-    private static readonly string[] ParticleDescriptions = { "particles.follow-season", "particles.petals", "particles.green-leaves", "particles.red-leaves", "particles.butterflies" };
+    private static readonly (string Label, string Description)[] ParticleOptions =
+    {
+        ("particles.default", "particles.follow-season"),
+        ("particles.spring", "particles.petals"),
+        ("particles.summer", "particles.green-leaves"),
+        ("particles.fall", "particles.red-leaves"),
+        ("particles.winter", "particles.butterflies"),
+        ("particles.none", "particles.no-dissolve")
+    };
+    private const int ParticleInlineWidth = 768;
+    private const int ParticleButtonRowWidth = 552;
+    private const int ParticleGap = 8;
     private static readonly Color SampleBackground = new(44, 48, 68);
     private readonly LyricRenderer renderer;
     private readonly Action<LyricParticleStyle> saveParticleStyle;
-    private readonly Rectangle[] particleChoices = new Rectangle[ParticleLabels.Length];
+    private readonly Rectangle[] particleChoices = new Rectangle[ParticleOptions.Length];
     private Rectangle particleStage;
     private Rectangle particleDescription;
     private Rectangle particlePreviewButton;
@@ -24,20 +34,29 @@ internal sealed partial class PlayerMenu
     private Season? previewSeason;
     private float previewElapsed;
 
-    private static int ParticleControlsHeight(int width) =>
-        width >= 640 ? SettingsRowHeight : 32 + SettingsRowHeight + (width < 400 ? SettingsRowHeight + 8 : 0);
+    private static int ParticleColumns(int width) =>
+        width >= ParticleButtonRowWidth + 32 ? ParticleOptions.Length : width >= 306 ? 3 : 2;
+
+    private static int ParticleControlsHeight(int width)
+    {
+        int extraRows = (ParticleOptions.Length - 1) / ParticleColumns(width);
+        return (width >= ParticleInlineWidth ? 0 : 32) + SettingsRowHeight + extraRows * (SettingsRowHeight + ParticleGap);
+    }
 
     private void LayoutParticles()
     {
         Rectangle rows = SettingsRows(particleArea);
         particlePreviewButton = SettingsAction(particleArea, 132);
-        int columns = particleArea.Width < 400 ? 3 : particleChoices.Length;
-        int inset = particleArea.Width >= 640 ? rows.Width - 398 : 0;
+        int columns = ParticleColumns(particleArea.Width);
+        int inset = particleArea.Width >= ParticleInlineWidth ? rows.Width - ParticleButtonRowWidth : 0;
         int top = rows.Y + (inset == 0 ? 32 : 0);
         particleDescription = new Rectangle(rows.X, rows.Y, inset == 0 ? rows.Width : inset - 8,
             inset == 0 ? 24 : SettingsRowHeight);
-        var choices = new Rectangle(rows.X + inset, top, rows.Width - inset, SettingsRowHeight);
-        LayoutChoices(particleChoices, choices, columns, top, SettingsRowHeight, 8);
+        // The last option needs room for the full Chinese label on a single row.
+        int extraWidth = columns == particleChoices.Length ? 26 : 0;
+        var choices = new Rectangle(rows.X + inset, top, rows.Width - inset - extraWidth, SettingsRowHeight);
+        LayoutChoices(particleChoices, choices, columns, top, SettingsRowHeight, ParticleGap);
+        particleChoices[^1].Width += extraWidth;
         particleStage = new Rectangle(rows.X, particleChoices[^1].Bottom + 12, rows.Width, 92);
     }
 
@@ -64,8 +83,7 @@ internal sealed partial class PlayerMenu
         {
             if (particleChoices[index].Contains(x, y))
             {
-                particleFocus = index;
-                saveParticleStyle((LyricParticleStyle)index);
+                SelectParticleStyle(index);
                 return;
             }
         }
@@ -77,14 +95,22 @@ internal sealed partial class PlayerMenu
         {
             case Keys.Left or Keys.Up: particleFocus = Math.Max(0, particleFocus - 1); return true;
             case Keys.Right or Keys.Down: particleFocus = Math.Min(particleChoices.Length - 1, particleFocus + 1); return true;
-            case Keys.Enter: saveParticleStyle((LyricParticleStyle)particleFocus); return true;
+            case Keys.Enter: SelectParticleStyle(particleFocus); return true;
             default: return false;
         }
     }
 
+    private void SelectParticleStyle(int index)
+    {
+        particleFocus = index;
+        if (index != (int)config.ParticleStyle)
+            EndParticlePreview();
+        saveParticleStyle((LyricParticleStyle)index);
+    }
+
     private void StartParticlePreview()
     {
-        if (config.AnimateLyrics)
+        if (config.DissolveLyrics)
         {
             RevealSetting(particleArea.Height <= settingsView.Height - 8 ? particleArea : particleStage);
             previewSeason = config.ResolveParticleSeason(Game1.Date.Season);
@@ -107,14 +133,15 @@ internal sealed partial class PlayerMenu
     private void DrawParticles(SpriteBatch b)
     {
         int style = (int)config.ParticleStyle;
+        int checkWidth = config.ParticleStyle == LyricParticleStyle.None ? 116 : 92;
         for (int index = 0; index < particleChoices.Length; index++)
-            DrawSettingChoice(b, particleChoices[index], T(ParticleLabels[index]), index == style,
+            DrawSettingChoice(b, particleChoices[index], T(ParticleOptions[index].Label), index == style,
                 settingsGroup == SettingsGroup.Particles && index == particleFocus,
-                showCheck: index == style && particleChoices[index].Width >= 92);
+                showCheck: index == style && particleChoices[index].Width >= checkWidth);
 
-        DrawLabel(b, T(config.AnimateLyrics ? ParticleDescriptions[style] : "particles.animation-disabled"),
+        DrawLabel(b, T(config.AnimateLyrics ? ParticleOptions[style].Description : "particles.animation-disabled"),
             particleDescription, Ink, 0.84f, shrinkToFit: true);
-        DrawSettingAction(b, particlePreviewButton, T("particles.preview"), config.AnimateLyrics);
+        DrawSettingAction(b, particlePreviewButton, T("particles.preview"), config.DissolveLyrics);
     }
 
     private void DrawSettingChoice(SpriteBatch b, Rectangle button, string label, bool selected, bool focused = false, bool showCheck = false)
@@ -148,7 +175,6 @@ internal sealed partial class PlayerMenu
 
     private void DrawSettingsSample(SpriteBatch b, Rectangle stage, Season? season)
     {
-        FillRounded(b, stage, SampleBackground, 10);
         LyricStyle style = PreviewStyle;
         string example = T("style.example");
         if (sampleVisual is null || sampleFontSize != style.FontSize || sampleOutlineWidth != style.OutlineWidth || sampleText != example)
@@ -161,12 +187,20 @@ internal sealed partial class PlayerMenu
             sampleText = example;
         }
 
+        float rotation = season.HasValue ? -0.075f : 0;
+        float heightScale = (stage.Height - 4) / (sampleVisual.Size.Y + sampleVisual.Size.X * Math.Abs(rotation));
+        if (stage == styleStage)
+        {
+            // Use the font's line height and the existing gutters so the size buttons stay put.
+            int lineHeight = (int)sampleVisual.Size.Y - 2 * TextMask.Padding;
+            stage.Inflate(0, Math.Clamp((lineHeight - stage.Height + 1) / 2, 0, 8));
+            heightScale = stage.Height / (float)lineHeight;
+        }
+        FillRounded(b, stage, SampleBackground, 10);
         var center = new Vector2(stage.Center.X, stage.Y + stage.Height * (season.HasValue ? 0.39f : 0.5f));
         float effectScale = Math.Min(1, Math.Min(stage.Height / 155f, stage.Width / 340f));
-        float rotation = season.HasValue ? -0.075f : 0;
         float margin = season.HasValue ? 100 * effectScale : 8;
-        float scale = Math.Clamp(Math.Min((stage.Width - margin) / sampleVisual.Size.X,
-            (stage.Height - 4) / (sampleVisual.Size.Y + sampleVisual.Size.X * Math.Abs(rotation))), 0, 1);
+        float scale = Math.Clamp(Math.Min((stage.Width - margin) / sampleVisual.Size.X, heightScale), 0, 1);
         if (season is { } selected)
             sampleVisual.DrawDissolve(renderer, b, center, rotation, scale, 0, selected, previewElapsed, 1, style, effectScale);
         else

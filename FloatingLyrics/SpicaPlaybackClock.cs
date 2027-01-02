@@ -42,10 +42,10 @@ internal sealed class SpicaPlaybackClock
             phase = Phase.Seeking;
     }
 
-    public long Attach(long durationMs)
+    public long Attach(long durationMs, long? positionMs = null)
     {
         duration = durationMs;
-        PositionMs = anchor = Clamp(anchor);
+        PositionMs = anchor = Clamp(positionMs ?? anchor);
         phase = Phase.Live;
         return anchor;
     }

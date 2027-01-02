@@ -11,11 +11,11 @@ internal sealed class LyricTransition
     public const float DissolveMs = 3_200;
     private const int MaxTails = 9;
     private readonly List<Dissolve> dissolving = new(MaxTails);
-    private readonly Func<Season> getParticleSeason;
+    private readonly Func<Season?> getParticleSeason;
     private float timeVisible = AppearMs;
     private long nextId;
 
-    public LyricTransition(Func<Season> getParticleSeason)
+    public LyricTransition(Func<Season?> getParticleSeason)
     {
         this.getParticleSeason = getParticleSeason;
     }
@@ -34,19 +34,18 @@ internal sealed class LyricTransition
             if (cue != Active?.Cue)
                 Active = Appear(cue);
             timeVisible = AppearMs;
-            dissolving.Clear();
-            CancelCinematicDissolve();
+            ClearDissolves();
             return;
         }
 
         if (cue == Active?.Cue)
             return;
 
-        if (Active is { } outgoing && Opacity > 0)
+        if (Active is { } outgoing && Opacity > 0 && (CinematicDissolve ?? CreateDissolve(outgoing)) is { } tail)
         {
             if (dissolving.Count == MaxTails)
                 dissolving.RemoveAt(0);
-            dissolving.Add(CinematicDissolve ?? new Dissolve(outgoing, Opacity, getParticleSeason()));
+            dissolving.Add(tail);
         }
 
         CancelCinematicDissolve();
@@ -56,6 +55,9 @@ internal sealed class LyricTransition
 
     private LyricAppearance? Appear(LyricCue? cue) =>
         cue is { } value ? new LyricAppearance(value, nextId++) : null;
+
+    private Dissolve? CreateDissolve(LyricAppearance appearance) =>
+        getParticleSeason() is { } season ? new Dissolve(appearance, Opacity, season) : null;
 
     public void UpdateCinematicDissolve(long positionMs, long endMs)
     {
@@ -72,8 +74,15 @@ internal sealed class LyricTransition
             return;
         }
 
-        CinematicDissolve ??= new Dissolve(appearance, Opacity, getParticleSeason());
-        CinematicDissolve.AgeMs = leadMs - remainingMs;
+        CinematicDissolve ??= CreateDissolve(appearance);
+        if (CinematicDissolve is { } dissolve)
+            dissolve.AgeMs = leadMs - remainingMs;
+    }
+
+    public void ClearDissolves()
+    {
+        dissolving.Clear();
+        CancelCinematicDissolve();
     }
 
     public void CancelCinematicDissolve() => CinematicDissolve = null;

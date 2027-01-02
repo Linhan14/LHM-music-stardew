@@ -9,22 +9,36 @@ namespace FloatingLyrics;
 
 // QR and read-only catalogue protocol adapted from NLick47/Spica-Kg (2da7929).
 // Copyright (c) 2026 to_mo_to. See licenses/Spica-Kg-LICENSE.txt.
-internal sealed class KuGouLiteClient : IDisposable
+internal sealed class KuGouClient : IDisposable
 {
-    private const string AppId = "3116";
-    private const string QrHome = "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=" + AppId + "&";
+    // The QR destination, library and tracker must all refer to the selected app.
+    private sealed record Edition(string AppId, string LoginVersion, string CatalogVersion,
+        string CatalogSalt, string StreamKeySalt, string Pid, string PageId, string ParentPageIds);
+
+    private readonly Edition edition;
+    public MusicProvider Provider { get; }
+    private string QrHome => "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=" + edition.AppId + "&";
     private const string Login = "https://login-user.kugou.com";
     private const string Catalog = "https://gateway.kugou.com";
     private const string Lyrics = "https://lyrics.kugou.com";
-    private const string StreamKeySalt = "185672dd44712f60bb1736df5a377e82";
     private const string WebSalt = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
-    private const string LiteSalt = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA";
     internal const int ListsPerPage = 100;
     internal const int TracksPerPage = 300;
     private readonly HttpClient http;
 
-    public KuGouLiteClient(HttpMessageHandler? handler = null)
+    public KuGouClient(MusicProvider provider, HttpMessageHandler? handler = null)
     {
+        Provider = provider;
+        edition = provider switch
+        {
+            MusicProvider.KuGouLite => new(AppId: "3116", LoginVersion: "11440", CatalogVersion: "11640",
+                CatalogSalt: "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA", StreamKeySalt: "185672dd44712f60bb1736df5a377e82",
+                Pid: "411", PageId: "967177915", ParentPageIds: "356753938,823673182,967485191"),
+            MusicProvider.KuGouMusic => new(AppId: "1005", LoginVersion: "20489", CatalogVersion: "20489",
+                CatalogSalt: "OIlwieks28dk2k092lksi2UIkp", StreamKeySalt: "57ae12eb6890223e355ccfcb74edf70d",
+                Pid: "2", PageId: "151369488", ParentPageIds: "463467626,350369493,788954147"),
+            _ => throw new ArgumentOutOfRangeException(nameof(provider))
+        };
         http = new HttpClient(handler ?? new SocketsHttpHandler
         {
             AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = DecompressionMethods.All,
@@ -69,14 +83,14 @@ internal sealed class KuGouLiteClient : IDisposable
             ["platform"] = "AndroidFilter", ["iscorrection"] = "1"
         }, token, router: "complexsearch.kugou.com");
 
-    public Task<JsonElement> ListsAsync(KuGouLiteSession session, int page, CancellationToken token) =>
+    public Task<JsonElement> ListsAsync(KuGouSession session, int page, CancellationToken token) =>
         ReadAsync("/v7/get_all_list", session.Device, new() { ["plat"] = "1" }, token,
             session, "cloudlist.service.kugou.com", JsonSerializer.Serialize(new
             {
                 userid = session.Id, token = session.Token, total_ver = 979, type = 2, page, pagesize = ListsPerPage
             }));
 
-    public Task<JsonElement> TracksAsync(KuGouLiteSession session, string collection, int offset, CancellationToken token) =>
+    public Task<JsonElement> TracksAsync(KuGouSession session, string collection, int offset, CancellationToken token) =>
         ReadAsync("/pubsongs/v2/get_other_list_file_nofilt", session.Device, new()
         {
             ["area_code"] = "1", ["begin_idx"] = offset.ToString(CultureInfo.InvariantCulture),
@@ -84,16 +98,45 @@ internal sealed class KuGouLiteClient : IDisposable
             ["pagesize"] = TracksPerPage.ToString(CultureInfo.InvariantCulture), ["global_collection_id"] = collection
         }, token, session);
 
+    public Task<JsonElement> HeartRadioAsync(KuGouSession session, HeartRequest request, CancellationToken token)
+    {
+        // Only the currently playing recording is used to request a refill.
+        var body = new Dictionary<string, object>
+        {
+            ["action"] = request.Page == 1 ? "login" : "play",
+            ["mode"] = "normal", ["userid"] = long.Parse(session.Id, CultureInfo.InvariantCulture), ["song_pool_id"] = 0,
+            ["remain_songcnt"] = request.Remaining, ["m_type"] = 0, ["playlist_ver"] = 2,
+            ["appid"] = edition.AppId, ["clientver"] = edition.CatalogVersion, ["platform"] = "android",
+            ["mid"] = ClientMid(session.Device),
+            ["callerid"] = 0, ["recommend_source_locked"] = 0,
+            ["area_code"] = "1", ["clienttime"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
+        };
+        if (session.Token.Length > 0)
+            body["token"] = session.Token;
+        if (request.Page > 1)
+        {
+            body["hash"] = request.Song.Mid;
+            if (request.Song.RadioSongId > 0)
+                body["songid"] = request.Song.RadioSongId;
+            if (long.TryParse(request.Cursor, NumberStyles.Integer, CultureInfo.InvariantCulture, out long mark))
+                body["cur_mark"] = mark;
+            else if (request.Cursor.Length > 0)
+                body["cur_mark"] = request.Cursor;
+        }
+        return ReadAsync("/persnfm.service/v2/personal_recommend", session.Device, new(), token, session,
+            body: JsonSerializer.Serialize(body));
+    }
+
     // Request a full standard-quality stream for the signed-in account. The tracker grants or denies playback.
-    public Task<JsonElement> PlaybackAsync(KuGouLiteSession session, MusicSong song, CancellationToken token) =>
+    public Task<JsonElement> PlaybackAsync(KuGouSession session, MusicSong song, CancellationToken token) =>
         ReadAsync("/v5/url", session.Device, new()
         {
             ["hash"] = song.Mid.ToLowerInvariant(), ["quality"] = "128", ["behavior"] = "play",
             ["album_id"] = Math.Max(0, song.AlbumId).ToString(CultureInfo.InvariantCulture),
             ["album_audio_id"] = "0", ["IsFreePart"] = "0", ["area_code"] = "1", ["cdnBackup"] = "1",
             ["version"] = "11430", ["clientver"] = "11430", ["module"] = "", ["ssa_flag"] = "is_fromtrack",
-            ["pid"] = "411", ["cmd"] = "26", ["pidversion"] = "3001", ["page_id"] = "967177915",
-            ["ppage_id"] = "356753938,823673182,967485191"
+            ["pid"] = edition.Pid, ["cmd"] = "26", ["pidversion"] = "3001", ["page_id"] = edition.PageId,
+            ["ppage_id"] = edition.ParentPageIds
         }, token, session, router: "trackercdn.kugou.com");
 
     // Only the recording hash and the service-issued lyric key go to the lyrics service.
@@ -114,17 +157,22 @@ internal sealed class KuGouLiteClient : IDisposable
 
     private static byte[] Digest(string text) => MD5.HashData(Encoding.UTF8.GetBytes(text));
 
+    private static string ClientMid(string device) =>
+        new BigInteger(Digest(device), isUnsigned: true, isBigEndian: true).ToString(CultureInfo.InvariantCulture);
+
     private async Task<JsonElement> ReadAsync(string path, string device, Dictionary<string, string> parameters,
-        CancellationToken token, KuGouLiteSession? session = null, string? router = null, string? body = null,
+        CancellationToken token, KuGouSession? session = null, string? router = null, string? body = null,
         CookieContainer? cookies = null)
     {
         token.ThrowIfCancellationRequested();
+        if (session is not null && session.Provider != Provider)
+            throw new MusicServiceException("online.login");
         bool login = cookies is not null;
         bool playback = path == "/v5/url";
-        string mid = new BigInteger(Digest(device), isUnsigned: true, isBigEndian: true).ToString(CultureInfo.InvariantCulture);
+        string mid = ClientMid(device);
         string time = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-        parameters.TryAdd("appid", AppId);
-        parameters.TryAdd("clientver", login ? "11440" : "11640");
+        parameters.TryAdd("appid", edition.AppId);
+        parameters.TryAdd("clientver", login ? edition.LoginVersion : edition.CatalogVersion);
         parameters.Add("dfid", playback ? device[..24] : "-");
         parameters.Add("mid", mid);
         parameters.Add("uuid", login || playback ? "-" : device);
@@ -135,11 +183,11 @@ internal sealed class KuGouLiteClient : IDisposable
             parameters.Add("token", session.Token);
         if (playback)
         {
-            string identity = parameters["hash"] + StreamKeySalt + AppId + mid + parameters["userid"];
+            string identity = parameters["hash"] + edition.StreamKeySalt + edition.AppId + mid + parameters["userid"];
             parameters.Add("key", Convert.ToHexString(Digest(identity)).ToLowerInvariant());
         }
 
-        string salt = login ? WebSalt : LiteSalt;
+        string salt = login ? WebSalt : edition.CatalogSalt;
         string plain = string.Concat(parameters.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value));
         string signature = Convert.ToHexString(Digest(salt + plain + body + salt)).ToLowerInvariant();
         string query = string.Join("&", parameters.Select(p => p.Key + "=" + Uri.EscapeDataString(p.Value)));
@@ -147,7 +195,7 @@ internal sealed class KuGouLiteClient : IDisposable
             (login ? Login : Catalog) + path + "?" + query + "&signature=" + signature);
         if (router is not null)
             request.Headers.Add("x-router", router);
-        request.Headers.Add("User-Agent", "LHM-Music/" + typeof(KuGouLiteClient).Assembly.GetName().Version);
+        request.Headers.Add("User-Agent", "LHM-Music/" + typeof(KuGouClient).Assembly.GetName().Version);
         request.Headers.Add("dfid", parameters["dfid"]);
         request.Headers.Add("mid", mid);
         request.Headers.Add("uuid", parameters["uuid"]);

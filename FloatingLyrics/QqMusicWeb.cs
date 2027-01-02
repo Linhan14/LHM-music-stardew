@@ -45,7 +45,7 @@ internal sealed class QqMusicWeb : IDisposable
         return data.ValueKind == JsonValueKind.Object ? data : throw new MusicServiceException("online.response");
     }
 
-    public async Task<JsonElement> ReadLyricAsync(string mid, QqMusicSession session, CancellationToken token)
+    public async Task<JsonElement> ReadLyricAsync(string mid, QqMusicSession? session, CancellationToken token)
     {
         string query = Uri.EscapeDataString(mid);
         using var request = new HttpRequestMessage(HttpMethod.Get,

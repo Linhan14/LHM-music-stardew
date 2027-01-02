@@ -97,12 +97,7 @@ internal sealed partial class PlayerMenu
         float glide = EntryProgress(.85f, 2.36f);
         var target = BlendBounds(sign, brand, glide);
         target.Y += (int)MathF.Round(height * .045f * MathF.Sin(glide * MathF.PI));
-        string track = config.Provider switch
-        {
-            MusicProvider.QqMusic => "qq",
-            MusicProvider.KuGouLite => "kugou",
-            _ => "netease"
-        };
+        string track = ProviderSign(config.Provider).Track;
         DrawWoodSign(b, maple!, target, track, 1, 1, 0, 1, 1 - EntryProgress(2.36f, 2.63f));
     }
 

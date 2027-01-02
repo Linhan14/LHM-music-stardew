@@ -5,19 +5,19 @@ using StardewValley;
 
 namespace FloatingLyrics;
 
-internal enum LyricParticleStyle { Default, Spring, Summer, Fall, Winter }
+internal enum LyricParticleStyle { Default, Spring, Summer, Fall, Winter, None }
 
-internal readonly record struct IdleSettings(bool Enabled, int DelaySeconds, bool PlayerOnRight)
+internal readonly record struct IdleSettings(bool Enabled, int DelaySeconds, bool PlayerOnRight, bool PauseTime = false)
 {
     public const int MaxDelay = 3600;
     public static readonly IdleSettings Default = new(true, 90, true);
 }
 
 internal readonly record struct LyricStyle(int FontSize, Color TextColor, int Glow, Color GlowColor,
-    int OutlineWidth, Color OutlineColor, bool KeepFloatingLyricsLevel = false)
+    int OutlineWidth, Color OutlineColor, bool KeepFloatingLyricsLevel = false, bool PinLyricsToBottom = false)
 {
     public const int MinFontSize = 14;
-    public const int MaxFontSize = 42;
+    public const int MaxFontSize = 72;
     public const int MaxOutlineWidth = 4;
     public static readonly LyricStyle Default = new(23, new Color(255, 246, 222), 4, new Color(255, 148, 45),
         1, new Color(28, 22, 35));
@@ -45,13 +45,21 @@ internal sealed class ModConfig
     public SButton OpenMenuKey { get; set; } = DefaultOpenMenuKey;
     public SButton CinematicModeKey { get; set; } = DefaultCinematicModeKey;
     public bool AnimateCinematicEntry { get; set; } = true;
+    public bool ShowLyricsInGameMenu { get; set; }
     public bool HideLyricsDuringCutscenes { get; set; }
+    public bool PauseMusicDuringCutscenes { get; set; }
     public bool AnimateLyrics { get; set; } = true;
     internal IdleSettings Idle { get; set; } = IdleSettings.Default;
     public bool EnableIdleMode
     {
         get => Idle.Enabled;
         set => Idle = Idle with { Enabled = value };
+    }
+
+    public bool PauseGameTimeWhenIdle
+    {
+        get => Idle.PauseTime;
+        set => Idle = Idle with { PauseTime = value };
     }
 
     public int IdleDelaySeconds
@@ -90,6 +98,12 @@ internal sealed class ModConfig
     {
         get => Style.KeepFloatingLyricsLevel;
         set => Style = Style with { KeepFloatingLyricsLevel = value };
+    }
+
+    public bool PinLyricsToBottom
+    {
+        get => Style.PinLyricsToBottom;
+        set => Style = Style with { PinLyricsToBottom = value };
     }
 
     public int LyricFontSize
@@ -137,10 +151,11 @@ internal sealed class ModConfig
     }
 
     internal LyricParticleStyle ParticleStyle { get; set; }
+    internal bool DissolveLyrics => AnimateLyrics && ParticleStyle != LyricParticleStyle.None;
     internal MusicProvider Provider { get; set; }
     internal bool HasCinematicShortcut => CinematicModeKey is not (SButton.None or SButton.F4) && CinematicModeKey != OpenMenuKey;
 
-    internal Season ResolveParticleSeason(Season currentSeason) => ParticleStyle switch
+    internal Season? ResolveParticleSeason(Season currentSeason) => !DissolveLyrics ? null : ParticleStyle switch
     {
         LyricParticleStyle.Spring => Season.Spring,
         LyricParticleStyle.Summer => Season.Summer,

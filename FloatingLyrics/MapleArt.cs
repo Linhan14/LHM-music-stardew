@@ -43,6 +43,14 @@ internal sealed class MapleArt : IDisposable
         byte[] source = pixels;
         if (track == "tree" && frame == TreeLastFrame)
             source = TurnedTree(turn);
+        else if (track == "plank")
+        {
+            // Reuse the original board's joinery. Tile the clear section over
+            // the relief once, before alpha blending the custom signs.
+            ReadPixels($"netease/{BoardLastFrame}", pixels, length);
+            for (int y = 32; y < 87; y++)
+                Buffer.BlockCopy(pixels, (y * width + 134) * 4, pixels, (y * width + 43) * 4, 52 * 4);
+        }
         else
             ReadPixels(frame < 0 ? track : $"{track}/{frame}", pixels, length);
 

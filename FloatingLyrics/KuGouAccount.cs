@@ -4,8 +4,10 @@ using System.Text.Json;
 
 namespace FloatingLyrics;
 
-internal sealed record KuGouLiteSession(string Id, string Nickname, string Token, string Device)
+internal sealed record KuGouSession(string Id, string Nickname, string Token, string Device)
 {
+    // Sessions written before the regular app was added always belong to Lite.
+    public MusicProvider Provider { get; init; } = MusicProvider.KuGouLite;
     public MusicProfile ToProfile() => new(Id, Nickname);
 
     public bool Valid() =>
@@ -14,42 +16,43 @@ internal sealed record KuGouLiteSession(string Id, string Nickname, string Token
         Token is { Length: > 0 and <= 4096 } && Token.All(c => c is >= '!' and <= '~') &&
         Guid.TryParseExact(Device, "N", out _);
 
-    public static KuGouLiteSession? Parse(string? serialized)
+    public static KuGouSession? Parse(string? serialized, MusicProvider provider)
     {
         if (string.IsNullOrEmpty(serialized))
             return null;
         try
         {
-            var result = JsonSerializer.Deserialize<KuGouLiteSession>(serialized);
-            return result?.Valid() == true ? result : null;
+            var result = JsonSerializer.Deserialize<KuGouSession>(serialized);
+            return result?.Provider == provider && result.Valid() ? result : null;
         }
         catch (JsonException) { return null; }
     }
 }
 
-internal sealed class KuGouLiteAccount : IMusicAccount, IDisposable
+internal sealed class KuGouAccount : IMusicAccount, IDisposable
 {
     private readonly MusicSessionFile storage;
     private readonly string device;
-    private KuGouLiteSession? session;
-    internal KuGouLiteClient Client { get; }
+    private KuGouSession? session;
+    internal KuGouClient Client { get; }
 
-    public KuGouLiteAccount(string path, Action<string> warn, HttpMessageHandler? handler = null)
+    public KuGouAccount(MusicProvider provider, string appData, Action<string> warn, HttpMessageHandler? handler = null)
     {
-        Client = new KuGouLiteClient(handler);
-        storage = new MusicSessionFile(path, "KuGouLite", warn);
-        session = KuGouLiteSession.Parse(storage.Read());
+        Client = new KuGouClient(provider, handler);
+        string name = provider.ToString();
+        storage = new MusicSessionFile(Path.Combine(appData, name, "session.dat"), name, warn);
+        session = KuGouSession.Parse(storage.Read(), provider);
         device = session?.Device ?? Guid.NewGuid().ToString("N").ToUpperInvariant();
     }
 
     public bool HasSession => session is not null;
     public MusicProfile? Profile { get; private set; }
     public void SetProfile(MusicProfile profile) => Profile = profile;
-    internal KuGouLiteSession Current => session ?? throw new MusicServiceException("online.login");
+    internal KuGouSession Current => session ?? throw new MusicServiceException("online.login");
 
     public async Task<MusicProfile> CheckAsync(CancellationToken token)
     {
-        KuGouLiteSession saved = Current;
+        KuGouSession saved = Current;
         // Verify against the user's private library. Never treat a public search as proof of login.
         JsonElement page = await Client.ListsAsync(saved, 1, token).ConfigureAwait(false);
         if (MusicJson.Field(page, "info").ValueKind != JsonValueKind.Array)
@@ -94,7 +97,7 @@ internal sealed class KuGouLiteAccount : IMusicAccount, IDisposable
                     }
                     continue;
                 case 4:
-                    KuGouLiteSession candidate = ReadConfirmation(data);
+                    KuGouSession candidate = ReadConfirmation(data);
                     return new MusicLogin(candidate.ToProfile(), JsonSerializer.Serialize(candidate));
                 case 0:
                 case 3:
@@ -106,9 +109,9 @@ internal sealed class KuGouLiteAccount : IMusicAccount, IDisposable
         throw new MusicServiceException("account.expired");
     }
 
-    private KuGouLiteSession ReadConfirmation(JsonElement data)
+    private KuGouSession ReadConfirmation(JsonElement data)
     {
-        // Lite may return the profile inside userinfo or user_info and the token alongside it.
+        // KuGou may return the profile inside userinfo or user_info and the token alongside it.
         JsonElement info = MusicJson.Field(data, "userinfo");
         if (info.ValueKind != JsonValueKind.Object)
             info = MusicJson.Field(data, "user_info");
@@ -121,7 +124,7 @@ internal sealed class KuGouLiteAccount : IMusicAccount, IDisposable
         string id = MusicJson.Field(info, "userid").ToString();
         if (id.Length == 0)
             id = MusicJson.Field(data, "userid").ToString();
-        var candidate = new KuGouLiteSession(id, Text("nickname").Trim(), Text("token"), device);
+        var candidate = new KuGouSession(id, Text("nickname").Trim(), Text("token"), device) { Provider = Client.Provider };
         if (!candidate.Valid())
             throw new MusicServiceException("kugou.verify-failed");
         return candidate;
@@ -129,7 +132,7 @@ internal sealed class KuGouLiteAccount : IMusicAccount, IDisposable
 
     public bool Accept(MusicLogin login)
     {
-        KuGouLiteSession? accepted = KuGouLiteSession.Parse(login.Session);
+        KuGouSession? accepted = KuGouSession.Parse(login.Session, Client.Provider);
         if (accepted is null || accepted.ToProfile() != login.Profile)
             return false;
         session = accepted;

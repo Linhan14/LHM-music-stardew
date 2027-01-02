@@ -6,11 +6,12 @@ namespace FloatingLyrics;
 
 internal sealed partial class PlayerMenu
 {
-    private enum SettingsGroup { Style, Particles, Idle, Cinematic, Shortcuts }
+    private enum SettingsGroup { Style, Lyrics, Particles, Idle, Cinematic, Shortcuts }
 
     private static readonly (string Title, string ShortTitle, MenuIcon Icon)[] SettingsGroups =
     {
         ("style.title", "settings.style", MenuIcon.Glow),
+        ("lyrics.title", "settings.lyrics", MenuIcon.Music),
         ("nav.particles", "settings.particles", MenuIcon.Leaf),
         ("idle.title", "idle.tab", MenuIcon.Clock),
         ("nav.cinematic", "settings.cinematic", MenuIcon.Cinematic),
@@ -25,7 +26,7 @@ internal sealed partial class PlayerMenu
     private readonly RasterizerState settingsClip = new() { ScissorTestEnable = true };
     private SettingsGroup settingsGroup = SettingsGroup.Style;
     private Rectangle settingsTitle, settingsView, settingsTrack, settingsThumb, settingsScrollRegion;
-    private Rectangle styleArea, particleArea, cinematicArea, shortcutArea;
+    private Rectangle styleArea, lyricsArea, particleArea, cinematicArea, shortcutArea;
     private int settingsScroll, settingsTarget, settingsMaxScroll;
     private int? scrollGrab;
 
@@ -43,6 +44,7 @@ internal sealed partial class PlayerMenu
             page = PlayerPage.Settings;
             if (fromScan)
                 Layout();
+            lyricFocus = LyricControl.KeepLevel;
             particleFocus = (int)config.ParticleStyle;
             cinematicFocus = CinematicControl.Mode;
             shortcutFocus = Shortcut.Player;
@@ -81,6 +83,7 @@ internal sealed partial class PlayerMenu
         if (settingsGroup != group)
         {
             styleFocus = StyleControl.Glow;
+            lyricFocus = LyricControl.KeepLevel;
             cinematicFocus = CinematicControl.Mode;
             particleFocus = (int)config.ParticleStyle;
             shortcutFocus = Shortcut.Player;
@@ -92,6 +95,7 @@ internal sealed partial class PlayerMenu
     private Rectangle GroupArea(SettingsGroup group) => group switch
     {
         SettingsGroup.Style => styleArea,
+        SettingsGroup.Lyrics => lyricsArea,
         SettingsGroup.Particles => particleArea,
         SettingsGroup.Idle => idleArea,
         SettingsGroup.Cinematic => cinematicArea,
@@ -112,10 +116,12 @@ internal sealed partial class PlayerMenu
         }
 
         // Header links are anchors in the same scrollable list. Keep the footer and sidebar outside it.
-        int linkWidth = Math.Min(85, (settingsTitle.Width - 112) / sectionLinks.Length);
+        int linkWidth = Math.Min(85, (settingsTitle.Width - 92) / sectionLinks.Length);
         for (int i = 0; i < sectionLinks.Length; i++)
-            sectionLinks[i] = linkWidth < 62 ? Rectangle.Empty : new Rectangle(
+            sectionLinks[i] = linkWidth < 55 ? Rectangle.Empty : new Rectangle(
                 settingsTitle.Right - (sectionLinks.Length - i) * linkWidth, settingsTitle.Y, linkWidth, settingsTitle.Height);
+        if (!sectionLinks[0].IsEmpty)
+            settingsTitle.Width = sectionLinks[0].Left - settingsTitle.Left - 8;
 
         settingsScrollRegion = Rectangle.Union(settingsTitle, body);
         settingsTrack = new Rectangle(body.Right - 14, body.Y, 16, body.Height);
@@ -129,11 +135,13 @@ internal sealed partial class PlayerMenu
         int width = settingsView.Width;
         int styleRows = editingColor.HasValue ? ColorPickerRowCount : StyleRowCount;
         int styleHeight = SettingsHeaderHeight + 12 + 80 + 12 + styleRows * SettingsRowStep;
+        const int lyricsHeight = SettingsHeaderHeight + LyricRowCount * SettingsRowStep + 40;
         int particleHeight = SettingsHeaderHeight + 12 + ParticleControlsHeight(width) + 12 + 92 + 12;
-        const int idleHeight = SettingsHeaderHeight + 210;
-        const int cinemaHeight = SettingsHeaderHeight + 168;
-        const int keyHeight = SettingsHeaderHeight + 140;
-        int length = styleHeight + particleHeight + idleHeight + cinemaHeight + keyHeight + 4 * SectionGap + 16;
+        const int idleHeight = SettingsHeaderHeight + IdleControlCount * SettingsRowStep + 2 * IdleHintHeight + 42;
+        const int cinemaHeight = SettingsHeaderHeight + 12 + 24 + 8 + SettingsRowHeight + 12;
+        const int keyHeight = cinemaHeight + SettingsRowStep;
+        int length = styleHeight + lyricsHeight + particleHeight + idleHeight + cinemaHeight + keyHeight
+            + (SettingsGroups.Length - 1) * SectionGap + 16;
         settingsMaxScroll = Math.Max(0, length - settingsView.Height);
         settingsScroll = Math.Clamp(settingsScroll, 0, settingsMaxScroll);
         settingsTarget = Math.Clamp(settingsTarget, 0, settingsMaxScroll);
@@ -146,6 +154,7 @@ internal sealed partial class PlayerMenu
             return area;
         }
         styleArea = Section(styleHeight);
+        lyricsArea = Section(lyricsHeight);
         particleArea = Section(particleHeight);
         idleArea = Section(idleHeight);
         cinematicArea = Section(cinemaHeight);
@@ -153,8 +162,10 @@ internal sealed partial class PlayerMenu
         LayoutStyle();
         LayoutParticles();
         LayoutIdleSettings();
-        LayoutSettingRows(cinematicArea, out cinematicAction, out cinematicShortcut, out cinematicEntrySetting, out cutsceneLyricsSetting);
-        LayoutSettingRows(shortcutArea, out resetShortcuts, out shortcutHint, out playerShortcutRow, out cinematicShortcutRow);
+        LayoutSettingRows(cinematicArea, out cinematicAction, out cinematicShortcut, out cinematicEntrySetting);
+        LayoutSettingRows(shortcutArea, out resetShortcuts, out shortcutHint, out playerShortcutRow);
+        cinematicShortcutRow = playerShortcutRow;
+        cinematicShortcutRow.Offset(0, SettingsRowStep);
 
         int thumb = Math.Min(settingsTrack.Height, Math.Max(28, settingsTrack.Height * settingsView.Height / length));
         int travel = settingsTrack.Height - thumb;
@@ -176,13 +187,12 @@ internal sealed partial class PlayerMenu
         return new Rectangle(area.Right - width, area.Top, width, SettingsRowHeight);
     }
 
-    private static void LayoutSettingRows(Rectangle area, out Rectangle action, out Rectangle hint, out Rectangle first, out Rectangle second)
+    private static void LayoutSettingRows(Rectangle area, out Rectangle action, out Rectangle hint, out Rectangle first)
     {
         Rectangle rows = SettingsRows(area);
         action = SettingsAction(area);
         hint = new Rectangle(rows.X, rows.Y, rows.Width, 24);
         first = new Rectangle(rows.X, hint.Bottom + 8, rows.Width, SettingsRowHeight);
-        second = new Rectangle(rows.X, first.Y + SettingsRowStep, rows.Width, SettingsRowHeight);
     }
 
     private void JumpToGroup(SettingsGroup group)
@@ -257,25 +267,21 @@ internal sealed partial class PlayerMenu
             SettingsGroup.Style when editingColor.HasValue => colorSliders[colorChannel],
             SettingsGroup.Style => styleFocus switch
             {
-                StyleControl.KeepLevel => keepLevelRow,
                 StyleControl.FontSize => fontSizeRow,
                 StyleControl.OutlineWidth => outlineRow,
                 StyleControl.Glow => glowLabel,
                 _ => colorButtons[styleFocus - StyleControl.TextColor]
             },
+            SettingsGroup.Lyrics => LyricRow(lyricFocus),
             SettingsGroup.Particles => particleChoices[particleFocus],
             SettingsGroup.Idle => idleFocus switch
             {
                 IdleControl.Enabled => idleToggle,
+                IdleControl.PauseTime => idlePauseTime,
                 IdleControl.Delay => delayValue,
                 _ => playerLeft
             },
-            SettingsGroup.Cinematic => cinematicFocus switch
-            {
-                CinematicControl.EntryAnimation => cinematicEntrySetting,
-                CinematicControl.CutsceneLyrics => cutsceneLyricsSetting,
-                _ => cinematicAction
-            },
+            SettingsGroup.Cinematic => cinematicFocus == CinematicControl.Mode ? cinematicAction : cinematicEntrySetting,
             _ => shortcutFocus == Shortcut.Player ? playerShortcutRow : cinematicShortcutRow
         };
     }
@@ -283,7 +289,11 @@ internal sealed partial class PlayerMenu
     private void RevealFocus()
     {
         Rectangle area = GroupArea(settingsGroup);
-        RevealSetting(area.Height <= settingsView.Height - 8 ? area : FocusedSetting());
+        Rectangle focus = FocusedSetting();
+        if (settingsGroup == SettingsGroup.Idle && idleFocus is IdleControl.Enabled or IdleControl.PauseTime &&
+            focus.Height + IdleHintHeight <= settingsView.Height - 8)
+            focus.Height += IdleHintHeight;
+        RevealSetting(area.Height <= settingsView.Height - 8 ? area : focus);
     }
 
     private void ClickSettings(int x, int y)
@@ -315,6 +325,11 @@ internal sealed partial class PlayerMenu
             FocusSettingsGroup(SettingsGroup.Style);
             ClickStyle(x, y);
         }
+        else if (lyricsArea.Contains(x, y))
+        {
+            FocusSettingsGroup(SettingsGroup.Lyrics);
+            ClickLyricSettings(x, y);
+        }
         else if (particleArea.Contains(x, y))
         {
             FocusSettingsGroup(SettingsGroup.Particles);
@@ -327,8 +342,6 @@ internal sealed partial class PlayerMenu
                 ActivateCinematicControl(CinematicControl.Mode);
             else if (cinematicEntrySetting.Contains(x, y))
                 ActivateCinematicControl(CinematicControl.EntryAnimation);
-            else if (cutsceneLyricsSetting.Contains(x, y))
-                ActivateCinematicControl(CinematicControl.CutsceneLyrics);
         }
         else if (shortcutArea.Contains(x, y))
         {
@@ -366,7 +379,7 @@ internal sealed partial class PlayerMenu
         }
         // After a mouse scroll the keyboard focus may be off screen. Reveal it before changing a value.
         if ((key is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Enter or Keys.Tab ||
-             (key == Keys.Space && (settingsGroup == SettingsGroup.Idle || IsStyleFocused(StyleControl.KeepLevel)))) &&
+             (key == Keys.Space && settingsGroup is SettingsGroup.Idle or SettingsGroup.Lyrics)) &&
             !settingsView.Contains(FocusedSetting().Center))
         {
             FocusSettingsGroup(VisibleSettingsGroup());
@@ -395,14 +408,16 @@ internal sealed partial class PlayerMenu
         }
         if (key == Keys.Tab)
         {
-            if (settingsGroup == SettingsGroup.Cinematic && cinematicFocus != CinematicControl.CutsceneLyrics)
-                cinematicFocus++;
+            if (settingsGroup == SettingsGroup.Lyrics && lyricFocus != LyricControl.CutsceneMusic)
+                lyricFocus++;
+            else if (settingsGroup == SettingsGroup.Cinematic && cinematicFocus == CinematicControl.Mode)
+                cinematicFocus = CinematicControl.EntryAnimation;
             else if (settingsGroup == SettingsGroup.Shortcuts && shortcutFocus == Shortcut.Player)
                 shortcutFocus = Shortcut.Cinematic;
             else if (settingsGroup == SettingsGroup.Idle && idleFocus != IdleControl.Side)
                 idleFocus++;
             else
-                FocusSettingsGroup((SettingsGroup)(((int)settingsGroup + 1) % SettingsGroups.Length));
+                JumpToGroup((SettingsGroup)(((int)settingsGroup + 1) % SettingsGroups.Length));
             RevealFocus();
             return true;
         }
@@ -414,6 +429,9 @@ internal sealed partial class PlayerMenu
                 break;
             case SettingsGroup.Style:
                 handled = HandleStyleKey(key);
+                break;
+            case SettingsGroup.Lyrics:
+                handled = HandleLyricKey(key);
                 break;
             case SettingsGroup.Particles:
                 handled = HandleParticleKey(key);
@@ -435,7 +453,7 @@ internal sealed partial class PlayerMenu
 
     private void DrawSettings(SpriteBatch b)
     {
-        DrawLabel(b, T("nav.settings"), settingsTitle, Ink, 1.18f);
+        DrawLabel(b, T("nav.settings"), settingsTitle, Ink, 1.18f, shrinkToFit: true);
         int current = (int)VisibleSettingsGroup();
         for (int i = 0; i < sectionLinks.Length; i++)
         {
@@ -443,7 +461,9 @@ internal sealed partial class PlayerMenu
             if (link.IsEmpty)
                 continue;
             bool selected = i == current;
-            DrawLabel(b, T(SettingsGroups[i].ShortTitle), link, selected || link.Contains(hover) ? AccentHover : MutedInk,
+            Rectangle label = link;
+            label.Inflate(-3, 0);
+            DrawLabel(b, T(SettingsGroups[i].ShortTitle), label, selected || link.Contains(hover) ? AccentHover : MutedInk,
                 0.83f, centered: true, shrinkToFit: true);
             if (selected)
                 FillRounded(b, new Rectangle(link.Center.X - 15, link.Bottom - 3, 30, 3), Accent, 1);
@@ -482,6 +502,8 @@ internal sealed partial class PlayerMenu
                 DrawSettingsSample(b, styleStage, null);
                 DrawStyle(b);
             }
+            if (settingsView.Intersects(lyricsArea))
+                DrawLyricSettings(b);
             if (settingsView.Intersects(particleArea))
             {
                 DrawSettingsSample(b, particleStage, previewSeason);
